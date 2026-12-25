@@ -36,10 +36,10 @@ jobs:
           gradle-version: "9.6.0"
           cache-read-only: false
 
-      - name: Accept Android SDK licenses & install API 37
+      - name: Accept Android SDK licenses & install API 37.0
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-37"
+          packages: "platform-tools platforms;android-37.0"
 
       - name: Build Debug APK (fast cached build)
         run: |
