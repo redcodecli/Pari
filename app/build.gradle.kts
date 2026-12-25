@@ -8,7 +8,11 @@ plugins {
 
 android {
     namespace = "com.pari.assistant"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.pari.assistant"
