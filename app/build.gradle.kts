@@ -63,6 +63,17 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin" &&
+            (requested.name.startsWith("kotlin-stdlib") || requested.name == "kotlin-reflect")
+        ) {
+            useVersion(libs.versions.kotlin.get())
+            because("Align Kotlin stdlib metadata with AGP 9.5.3 built-in Kotlin compiler (2.3.x)")
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
