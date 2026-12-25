@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pari</string>
+
+    <!-- Services -->
+    <string name="accessibility_service_label">Pari Phone Control</string>
+    <string name="accessibility_service_description">Lets Pari tap, type, scroll, read on-screen text, tap WhatsApp Send, and open YouTube results only when you ask her to.</string>
+    <string name="notification_listener_label">Pari Message Access</string>
+    <string name="fg_channel_name">Pari Voice Session</string>
+    <string name="fg_channel_desc">Keeps Pari listening while you use other apps.</string>
+    <string name="fg_listening_title">Pari sun rahi hai</string>
+    <string name="fg_listening_text">Hands-free voice session is active</string>
+    <string name="fg_stop_action">Stop</string>
+    <string name="screen_capture_channel_name">Pari Screen Scan</string>
+    <string name="screen_capture_active">Sharing screen frame with Pari</string>
+    <string name="bubble_channel_name">Pari Floating Bubble</string>
+    <string name="bubble_active">Floating bubble is ready</string>
+
+    <!-- Home statuses -->
+    <string name="status_idle">Tap mic se baat karo</string>
+    <string name="status_connecting">Connect ho rahi hoon…</string>
+    <string name="status_listening">Sun rahi hoon…</string>
+    <string name="status_thinking">Soch rahi hoon…</string>
+    <string name="status_speaking">Pari bol rahi hai…</string>
+    <string name="status_error">Kuch gadbad ho gayi — dobara try karo</string>
+    <string name="status_offline">Offline — network check karo</string>
+    <string name="status_reconnecting">Network issue — reconnect kar rahi hoon…</string>
+    <string name="status_tap_reaction">Hmm? Bolo na!</string>
+    <string name="status_no_key">Settings mein Gemini API key daalo</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_settings">Open Settings</string>
+    <string name="cd_scan">Open Camera or Screen Scan</string>
+    <string name="cd_mic_start">Start listening</string>
+    <string name="cd_mic_stop">Stop listening</string>
+    <string name="cd_chat">Open Chat sheet</string>
+    <string name="cd_avatar">Pari avatar, tap to interact</string>
+    <string name="cd_back">Go back</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_send">Send message</string>
+    <string name="cd_shutter">Capture image</string>
+    <string name="cd_copy">Copy message</string>
+    <string name="cd_clear">Clear chat</string>
+    <string name="cd_regenerate">Regenerate reply</string>
+
+    <!-- Confirmation chip -->
+    <string name="confirm_yes">Haan</string>
+    <string name="confirm_no">Nahi</string>
+    <string name="confirm_send_whatsapp">WhatsApp bhej doon %1$s ko?</string>
+    <string name="confirm_send_sms">SMS bhej doon %1$s ko?</string>
+    <string name="confirm_make_call">%1$s ko call laga doon?</string>
+    <string name="confirm_screenshot">Screenshot le loon?</string>
+    <string name="confirm_generic">Ye action kar doon?</string>
+    <string name="permission_enable">Enable</string>
+    <string name="permission_missing_banner">%1$s chahiye is kaam ke liye.</string>
+
+    <!-- Chat Sheet -->
+    <string name="chat_title">Chat with Pari</string>
+    <string name="chat_placeholder">Likho ya bolo…</string>
+    <string name="chat_empty">Mic dabao ya neeche likh kar baat shuru karo.</string>
+    <string name="chat_copied">Copied!</string>
+
+    <!-- Scan Sheet -->
+    <string name="scan_mode_photo">Photo</string>
+    <string name="scan_mode_screen">Screen</string>
+    <string name="scan_mode_live">Live</string>
+    <string name="scan_hint_photo">Frame karo aur shutter dabao</string>
+    <string name="scan_hint_screen">Current screen Pari ko dikhane ke liye capture dabao</string>
+    <string name="scan_hint_live">Live 1 fps stream chal rahi hai</string>
+    <string name="scan_sent">Image sent to Pari!</string>
+    <string name="scan_camera_permission">Camera permission chahiye taaki main dekh sakoon.</string>
+    <string name="scan_grant_camera">Allow Camera</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_key">Gemini API Key</string>
+    <string name="settings_key_label">API Key</string>
+    <string name="settings_key_paste">Paste</string>
+    <string name="settings_key_test">Test key</string>
+    <string name="settings_key_save">Save</string>
+    <string name="settings_key_clear">Remove</string>
+    <string name="settings_key_status_not_set">Not set</string>
+    <string name="settings_key_status_testing">Testing…</string>
+    <string name="settings_key_status_valid">Valid</string>
+    <string name="settings_key_status_invalid">Invalid — check key &amp; internet</string>
+    <string name="settings_key_link">Get a free key → aistudio.google.com</string>
+    <string name="settings_key_hint">Stored encrypted using Android Keystore. Sent only to generativelanguage.googleapis.com.</string>
+
+    <string name="settings_section_voice">Voice</string>
+    <string name="settings_voice_hint">Independent from avatar look. Preview plays a 2s sample.</string>
+    <string name="settings_section_avatar">Avatar (Pari\'s Look)</string>
+    <string name="settings_avatar_hint">Switching character keeps your voice, API key, and chat intact.</string>
+    <string name="settings_section_permissions">Permissions Dashboard</string>
+    <string name="settings_section_behaviour">Behaviour</string>
+    <string name="settings_confirm_actions">Confirm before sending messages/calls</string>
+    <string name="settings_confirm_actions_desc">Shows Haan / Nahi chip before WhatsApp, SMS, calls, or screenshots.</string>
+    <string name="settings_wake_word">Wake word \'Hey Pari\'</string>
+    <string name="settings_wake_word_desc">Optional on-device trigger when listening service is active.</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_speak_replies">Speak replies aloud</string>
+    <string name="settings_speak_replies_desc">Turn off for silent transcript-only responses.</string>
+    <string name="settings_floating_bubble">Floating bubble</string>
+    <string name="settings_floating_bubble_desc">Quick-launch Pari over other apps (requires Overlay permission).</string>
+    <string name="settings_section_about">About</string>
+    <string name="settings_version">Version %1$s</string>
+    <string name="settings_how_it_works">How Pari works</string>
+    <string name="settings_how_it_works_body">Pari streams raw 16 kHz PCM audio over an encrypted WebSocket straight to Google Gemini Live API and plays back 24 kHz PCM with real-time lip-sync. Device actions run locally via Android APIs and Accessibility only when you ask.</string>
+    <string name="settings_privacy_note">Your key and audio go only to Google Gemini. Nothing is stored on a server.</string>
+
+    <!-- Permission labels & explainers -->
+    <string name="perm_microphone">Microphone</string>
+    <string name="perm_microphone_desc">Mic chahiye taaki main sun sakoon</string>
+    <string name="perm_overlay">Overlay</string>
+    <string name="perm_overlay_desc">Floating bubble aur confirm chips doosre apps ke upar dikhane ke liye</string>
+    <string name="perm_accessibility">Accessibility</string>
+    <string name="perm_accessibility_desc">Isse main aapke apps chala sakti hoon. Main sirf aapke bolne par tap karti hoon.</string>
+    <string name="perm_notification_listener">Notification access</string>
+    <string name="perm_notification_listener_desc">WhatsApp messages padhne aur reply karne ke liye (OTPs kabhi nahi padhe jaate)</string>
+    <string name="perm_contacts">Contacts</string>
+    <string name="perm_contacts_desc">Naam se phone number dhoondhne ke liye</string>
+    <string name="perm_phone">Phone</string>
+    <string name="perm_phone_desc">Confirm ke baad seedhe call lagane ke liye</string>
+    <string name="perm_sms">SMS</string>
+    <string name="perm_sms_desc">Confirm ke baad SMS bhejne ke liye</string>
+    <string name="perm_calendar">Calendar</string>
+    <string name="perm_calendar_desc">Events dekhne aur banane ke liye</string>
+    <string name="perm_alarm">Alarm</string>
+    <string name="perm_alarm_desc">Alarms aur timers set karne ke liye (system-managed)</string>
+    <string name="perm_camera">Camera</string>
+    <string name="perm_camera_desc">Flashlight aur Photo/Live Scan ke liye</string>
+    <string name="perm_write_settings">Modify System Settings</string>
+    <string name="perm_write_settings_desc">Screen brightness adjust karne ke liye</string>
+    <string name="perm_dnd">Do Not Disturb Access</string>
+    <string name="perm_dnd_desc">DND on/off karne ke liye</string>
+    <string name="perm_screen_capture">Screen capture</string>
+    <string name="perm_screen_capture_desc">Android asks consent each session before capturing screen frames</string>
+    <string name="perm_battery">Battery optimisation</string>
+    <string name="perm_battery_desc">Background voice session ko alive rakhne ke liye</string>
+    <string name="perm_granted">Active</string>
+    <string name="perm_notifications">Post Notifications</string>
+    <string name="perm_notifications_desc">Voice session status notification dikhane ke liye</string>
+    <string name="perm_location_desc">Approximate location dene ke liye (weather &amp; navigation)</string>
+
+    <!-- Onboarding -->
+    <string name="onboard_next">Next</string>
+    <string name="onboard_skip">Skip</string>
+    <string name="onboard_done">Start talking to Pari</string>
+    <string name="onboard_page1_title">Namaste! Main hoon Pari</string>
+    <string name="onboard_page1_body">Hindi, Hinglish ya English mein bolo — main sunungi, jawaab dungi aur tumhare bolne par phone chalaungi.</string>
+    <string name="onboard_page2_title">Apni Gemini API Key lagao</string>
+    <string name="onboard_page2_body">Encrypted key sirf tumhare device par save hoti hai aur sirf Google Gemini se baat karti hai.</string>
+    <string name="onboard_page3_title">Permissions Checklist</string>
+    <string name="onboard_page3_body">Sirf wohi allow karo jo chahiye. Baad mein Settings se kabhi bhi badal sakte ho.</string>
+    <string name="onboard_power_warning">Accessibility aur Notification access powerful permissions hain. Pari inhe sirf aapke bolne par apps operate karne aur WhatsApp messages padhne/reply karne ke liye use karti hai — OTPs, passwords ya banking SMS kabhi nahi.</string>
+
+    <!-- Offline / Error actions -->
+    <string name="action_retry">Retry</string>
+    <string name="action_open_settings">Open Settings</string>
+</resources>

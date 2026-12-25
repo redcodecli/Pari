@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">परी</string>
+
+    <!-- Services -->
+    <string name="accessibility_service_label">परी फ़ोन कंट्रोल</string>
+    <string name="accessibility_service_description">केवल आपके कहने पर परी को टैप, टाइप, स्क्रॉल, स्क्रीन पढ़ने, व्हाट्सऐप भेजने और यूट्यूब रिज़ल्ट खोलने की अनुमति देता है।</string>
+    <string name="notification_listener_label">परी मैसेज एक्सेस</string>
+    <string name="fg_channel_name">परी वॉइस सेशन</string>
+    <string name="fg_channel_desc">अन्य ऐप्स इस्तेमाल करते समय परी को सुनते रहने देता है।</string>
+    <string name="fg_listening_title">परी सुन रही है</string>
+    <string name="fg_listening_text">हैंड्स-फ़्री वॉइस सेशन चालू है</string>
+    <string name="fg_stop_action">बंद करें</string>
+    <string name="screen_capture_channel_name">परी स्क्रीन स्कैन</string>
+    <string name="screen_capture_active">स्क्रीन फ़्रेम परी के साथ शेयर हो रहा है</string>
+    <string name="bubble_channel_name">परी फ़्लोटिंग बबल</string>
+    <string name="bubble_active">फ़्लोटिंग बबल तैयार है</string>
+
+    <!-- Home statuses -->
+    <string name="status_idle">बात करने के लिए माइक दबाएं</string>
+    <string name="status_connecting">कनेक्ट हो रही हूँ…</string>
+    <string name="status_listening">सुन रही हूँ…</string>
+    <string name="status_thinking">सोच रही हूँ…</string>
+    <string name="status_speaking">परी बोल रही है…</string>
+    <string name="status_error">कुछ गड़बड़ हो गई — दोबारा कोशिश करें</string>
+    <string name="status_offline">ऑफ़लाइन — नेटवर्क जांचें</string>
+    <string name="status_reconnecting">नेटवर्क समस्या — दोबारा कनेक्ट कर रही हूँ…</string>
+    <string name="status_tap_reaction">हम्म? बोलो ना!</string>
+    <string name="status_no_key">सेटिंग्स में Gemini API कुंजी डालें</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_settings">सेटिंग्स खोलें</string>
+    <string name="cd_scan">कैमरा या स्क्रीन स्कैन खोलें</string>
+    <string name="cd_mic_start">सुनना शुरू करें</string>
+    <string name="cd_mic_stop">सुनना बंद करें</string>
+    <string name="cd_chat">चैट शीट खोलें</string>
+    <string name="cd_avatar">परी अवतार, बात करने के लिए टैप करें</string>
+    <string name="cd_back">वापस जाएं</string>
+    <string name="cd_close">बंद करें</string>
+    <string name="cd_send">मैसेज भेजें</string>
+    <string name="cd_shutter">फ़ोटो लें</string>
+    <string name="cd_copy">मैसेज कॉपी करें</string>
+    <string name="cd_clear">चैट साफ़ करें</string>
+    <string name="cd_regenerate">जवाब दोबारा बनाएं</string>
+
+    <!-- Confirmation chip -->
+    <string name="confirm_yes">हाँ</string>
+    <string name="confirm_no">नहीं</string>
+    <string name="confirm_send_whatsapp">%1$s को WhatsApp भेज दूँ?</string>
+    <string name="confirm_send_sms">%1$s को SMS भेज दूँ?</string>
+    <string name="confirm_make_call">%1$s को कॉल लगा दूँ?</string>
+    <string name="confirm_screenshot">स्क्रीनशॉट ले लूँ?</string>
+    <string name="confirm_generic">क्या यह काम कर दूँ?</string>
+    <string name="permission_enable">चालू करें</string>
+    <string name="permission_missing_banner">इस काम के लिए %1$s चाहिए।</string>
+
+    <!-- Chat Sheet -->
+    <string name="chat_title">परी से चैट करें</string>
+    <string name="chat_placeholder">लिखें या बोलें…</string>
+    <string name="chat_empty">माइक दबाएं या नीचे लिख कर बात शुरू करें।</string>
+    <string name="chat_copied">कॉपी हो गया!</string>
+
+    <!-- Scan Sheet -->
+    <string name="scan_mode_photo">फ़ोटो</string>
+    <string name="scan_mode_screen">स्क्रीन</string>
+    <string name="scan_mode_live">लाइव</string>
+    <string name="scan_hint_photo">फ़्रेम करें और शटर दबाएं</string>
+    <string name="scan_hint_screen">मौजूदा स्क्रीन परी को दिखाने के लिए कैप्चर दबाएं</string>
+    <string name="scan_hint_live">लाइव 1 fps स्ट्रीम चल रही है</string>
+    <string name="scan_sent">इमेज परी को भेजी गई!</string>
+    <string name="scan_camera_permission">देखने के लिए कैमरा अनुमति चाहिए।</string>
+    <string name="scan_grant_camera">कैमरा चालू करें</string>
+
+    <!-- Settings -->
+    <string name="settings_title">सेटिंग्स</string>
+    <string name="settings_section_key">Gemini API कुंजी</string>
+    <string name="settings_key_label">API कुंजी</string>
+    <string name="settings_key_paste">पेस्ट</string>
+    <string name="settings_key_test">कुंजी जांचें</string>
+    <string name="settings_key_save">सेव करें</string>
+    <string name="settings_key_clear">हटाएं</string>
+    <string name="settings_key_status_not_set">सेट नहीं है</string>
+    <string name="settings_key_status_testing">जांच हो रही है…</string>
+    <string name="settings_key_status_valid">सही है</string>
+    <string name="settings_key_status_invalid">अमान्य — कुंजी व इंटरनेट जांचें</string>
+    <string name="settings_key_link">मुफ़्त कुंजी लें → aistudio.google.com</string>
+    <string name="settings_key_hint">Android Keystore से एन्क्रिप्ट करके रखी जाती है। केवल generativelanguage.googleapis.com पर भेजी जाती है।</string>
+
+    <string name="settings_section_voice">आवाज़</string>
+    <string name="settings_voice_hint">अवतार से अलग चुनी जाती है। टैप करने पर 2 सेकंड का सैंपल बजेगा।</string>
+    <string name="settings_section_avatar">अवतार (परी का लुक)</string>
+    <string name="settings_avatar_hint">अवतार बदलने से आवाज़, API कुंजी या चैट रीसेट नहीं होगी।</string>
+    <string name="settings_section_permissions">अनुमतियाँ डैशबोर्ड</string>
+    <string name="settings_section_behaviour">व्यवहार</string>
+    <string name="settings_confirm_actions">मैसेज/कॉल से पहले पूछें</string>
+    <string name="settings_confirm_actions_desc">WhatsApp, SMS, कॉल और स्क्रीनशॉट से पहले हाँ/नहीं चिप दिखाएगा।</string>
+    <string name="settings_wake_word">वेक वर्ड \'हे परी\'</string>
+    <string name="settings_wake_word_desc">सुनने की सेवा चालू होने पर वैकल्पिक ऑन-डिवाइस ट्रिगर।</string>
+    <string name="settings_language">भाषा</string>
+    <string name="settings_speak_replies">जवाब बोलकर सुनाएं</string>
+    <string name="settings_speak_replies_desc">सिर्फ़ टेक्स्ट ट्रांसक्रिप्ट देखने के लिए बंद करें।</string>
+    <string name="settings_floating_bubble">फ़्लोटिंग बबल</string>
+    <string name="settings_floating_bubble_desc">अन्य ऐप्स के ऊपर से परी को तुरंत खोलें।</string>
+    <string name="settings_section_about">परिचय</string>
+    <string name="settings_version">संस्करण %1$s</string>
+    <string name="settings_how_it_works">परी कैसे काम करती है</string>
+    <string name="settings_how_it_works_body">परी 16 kHz PCM ऑडियो सीधे Google Gemini Live API को एन्क्रिप्टेड WebSocket से भेजती है और 24 kHz PCM ऑडियो के साथ रियल-टाइम लिप-सिंक चलाती है। फ़ोन कंट्रोल केवल आपके कहने पर लोकल Android APIs से चलता है।</string>
+    <string name="settings_privacy_note">आपकी कुंजी और ऑडियो केवल Google Gemini तक जाते हैं। किसी सर्वर पर कुछ भी स्टोर नहीं होता।</string>
+
+    <!-- Permission labels & explainers -->
+    <string name="perm_microphone">माइक्रोफ़ोन</string>
+    <string name="perm_microphone_desc">माइक चाहिए ताकि मैं सुन सकूँ</string>
+    <string name="perm_overlay">ओवरले</string>
+    <string name="perm_overlay_desc">फ़्लोटिंग बबल और कन्फ़र्म चिप दिखाने के लिए</string>
+    <string name="perm_accessibility">एक्सेसिबिलिटी</string>
+    <string name="perm_accessibility_desc">इससे मैं आपके ऐप्स चला सकती हूँ। मैं सिर्फ़ आपके बोलने पर टैप करती हूँ।</string>
+    <string name="perm_notification_listener">नोटिफ़िकेशन एक्सेस</string>
+    <string name="perm_notification_listener_desc">WhatsApp मैसेज पढ़ने और जवाब देने के लिए (OTP कभी नहीं पढ़े जाते)</string>
+    <string name="perm_contacts">कॉन्टैक्ट्स</string>
+    <string name="perm_contacts_desc">नाम से नंबर खोजने के लिए</string>
+    <string name="perm_phone">फ़ोन</string>
+    <string name="perm_phone_desc">पुष्टि के बाद कॉल लगाने के लिए</string>
+    <string name="perm_sms">SMS</string>
+    <string name="perm_sms_desc">पुष्टि के बाद SMS भेजने के लिए</string>
+    <string name="perm_calendar">कैलेंडर</string>
+    <string name="perm_calendar_desc">इवेंट्स देखने और जोड़ने के लिए</string>
+    <string name="perm_alarm">अलार्म</string>
+    <string name="perm_alarm_desc">अलार्म और टाइमर सेट करने के लिए</string>
+    <string name="perm_camera">कैमरा</string>
+    <string name="perm_camera_desc">फ़्लैशलाइट और स्कैन के लिए</string>
+    <string name="perm_write_settings">सिस्टम सेटिंग्स बदलें</string>
+    <string name="perm_write_settings_desc">ब्राइटनेस एडजस्ट करने के लिए</string>
+    <string name="perm_dnd">Do Not Disturb एक्सेस</string>
+    <string name="perm_dnd_desc">DND चालू/बंद करने के लिए</string>
+    <string name="perm_screen_capture">स्क्रीन कैप्चर</string>
+    <string name="perm_screen_capture_desc">हर सेशन में Android स्क्रीन कैप्चर की अनुमति पूछता है</string>
+    <string name="perm_battery">बैटरी ऑप्टिमाइज़ेशन</string>
+    <string name="perm_battery_desc">बैकग्राउंड में वॉइस सेशन चालू रखने के लिए</string>
+    <string name="perm_granted">चालू</string>
+    <string name="perm_notifications">नोटिफ़िकेशन भेजना</string>
+    <string name="perm_notifications_desc">वॉइस सेशन की स्थिति दिखाने के लिए</string>
+    <string name="perm_location_desc">अनुमानित लोकेशन देने के लिए (मौसम व नेविगेशन)</string>
+
+    <!-- Onboarding -->
+    <string name="onboard_next">आगे</string>
+    <string name="onboard_skip">छोड़ें</string>
+    <string name="onboard_done">परी से बात शुरू करें</string>
+    <string name="onboard_page1_title">नमस्ते! मैं हूँ परी</string>
+    <string name="onboard_page1_body">हिंदी, हिंग्लिश या इंग्लिश में बोलो — मैं सुनूँगी, जवाब दूँगी और आपके कहने पर फ़ोन चलाऊँगी।</string>
+    <string name="onboard_page2_title">अपनी Gemini API कुंजी लगाएं</string>
+    <string name="onboard_page2_body">एन्क्रिप्टेड कुंजी केवल आपके डिवाइस पर सुरक्षित रहती है।</string>
+    <string name="onboard_page3_title">अनुमतियाँ चेकलिस्ट</string>
+    <string name="onboard_page3_body">केवल आवश्यक अनुमतियाँ चालू करें। बाद में सेटिंग्स में बदला जा सकता है।</string>
+    <string name="onboard_power_warning">एक्सेसिबिलिटी और नोटिफ़िकेशन एक्सेस शक्तिशाली अनुमतियाँ हैं। परी इनका उपयोग केवल आपके बोलने पर ऐप्स चलाने और WhatsApp मैसेज पढ़ने/जवाब देने के लिए करती है — OTP या बैंकिंग SMS कभी नहीं।</string>
+
+    <!-- Offline / Error actions -->
+    <string name="action_retry">दोबारा कोशिश करें</string>
+    <string name="action_open_settings">सेटिंग्स खोलें</string>
+</resources>

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer halo -->
+    <path
+        android:fillColor="#44A56BFF"
+        android:pathData="M54,54m-28,0a28,28 0,1 1,56 0a28,28 0,1 1,-56 0" />
+    <!-- Hair silhouette -->
+    <path
+        android:fillColor="#A56BFF"
+        android:pathData="M34,54c0,-14 9,-24 20,-24s20,10 20,24c0,10 -2,18 -6,22c-3,-4 -6,-7 -14,-7s-11,3 -14,7c-4,-4 -6,-12 -6,-22z" />
+    <!-- Face -->
+    <path
+        android:fillColor="#FFE5DA"
+        android:pathData="M54,39c8,0 13,6 13,15s-6,15 -13,15s-13,-6 -13,-15s5,-15 13,-15z" />
+    <!-- Eyes -->
+    <path
+        android:fillColor="#311A62"
+        android:pathData="M48,52m-2.3,0a2.3,3 0,1 1,4.6 0a2.3,3 0,1 1,-4.6 0" />
+    <path
+        android:fillColor="#311A62"
+        android:pathData="M60,52m-2.3,0a2.3,3 0,1 1,4.6 0a2.3,3 0,1 1,-4.6 0" />
+    <!-- Smile -->
+    <path
+        android:strokeColor="#D84E8A"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M50,60c2.2,2.4 5.8,2.4 8,0" />
+    <!-- Star hair clip -->
+    <path
+        android:fillColor="#FF7BC5"
+        android:pathData="M40,42l2,3.2l3.6,0.8l-2.6,2.6l0.5,3.7l-3.5,-1.6l-3.5,1.6l0.5,-3.7l-2.6,-2.6l3.6,-0.8z" />
+</vector>
