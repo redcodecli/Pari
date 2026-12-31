@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
@@ -132,11 +134,15 @@ fun HomeScreen(
         state == LiveSessionState.THINKING ||
         state == LiveSessionState.SPEAKING
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Responsive layout for phones, foldables, and tablets (Android 16 large screens, Bug #10)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 600.dp
+        val avatarHeightFraction = if (isWide && maxHeight < maxWidth) 0.72f else 0.76f
+
         // 1. Slow 20s animated gradient + bokeh background
         AnimatedPariBackground(state = state)
 
-        // 2. Character anchored bottom-center occupying ~75% of screen height
+        // 2. Character anchored bottom-center occupying ~72-76% of screen height
         AvatarView(
             state = state,
             mouthFrame = mouthFrame,
@@ -147,8 +153,9 @@ fun HomeScreen(
                 viewModel.onAvatarTap()
             },
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .fillMaxHeight(0.76f)
+                .fillMaxHeight(avatarHeightFraction)
                 .align(Alignment.BottomCenter)
                 .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 44.dp),
         )
@@ -177,6 +184,7 @@ fun HomeScreen(
         // 4. Bottom overlay: Confirm/Permission chips + Status line + Glassmorphic Mic Dock
         Column(
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .padding(WindowInsets.navigationBars.asPaddingValues())

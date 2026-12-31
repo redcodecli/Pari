@@ -5,18 +5,24 @@ import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.pari.assistant.core.security.SensitiveTextFilter
 import kotlinx.coroutines.delay
 
 /**
  * Accessibility bridge providing real non-root phone control:
  * tap, type, scroll, back, home, recents, read_screen,
- * WhatsApp Send auto-tap, and YouTube first-result auto-tap.
- * Only executes actions triggered explicitly by user voice commands.
+ * WhatsApp Send auto-tap, and YouTube first-result auto-tap (EN + HI + view IDs).
+ *
+ * Includes:
+ *  - Bug #15: describeNodeAt(x, y) & isFocusedNodeSensitiveOrRisky() so risky buttons/fields require confirm
+ *  - Bug #20: isCurrentScreenSensitive() blocks screenshots on OTP/password/banking screens
+ *  - Bug #24: Hindi + English labels + view IDs for YouTube auto-play
  */
 class PariAccessibilityService : AccessibilityService() {
 
@@ -29,9 +35,7 @@ class PariAccessibilityService : AccessibilityService() {
         // On-demand reads only; zero passive logging or scraping.
     }
 
-    override fun onInterrupt() {
-        // No-op
-    }
+    override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         super.onDestroy()
@@ -96,8 +100,62 @@ class PariAccessibilityService : AccessibilityService() {
             }
         }
         val result = sb.toString().trim()
-        // Never leak OTP-looking sequences to cloud model
-        return OTP_REDACT_REGEX.replace(result, "[REDACTED]")
+        return SensitiveTextFilter.redactOtpSequences(result)
+    }
+
+    /**
+     * Bug #20 fix: detects whether the active screen contains password fields,
+     * payment/UPI prompts, or OTP codes so screen capture refuses to send/save it.
+     */
+    fun isCurrentScreenSensitive(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (hasPasswordOrSensitiveNode(root, 0)) return true
+        val sb = StringBuilder()
+        collectText(root, sb, 1400)
+        return SensitiveTextFilter.isSensitiveText(sb.toString())
+    }
+
+    /**
+     * Bug #15 fix: returns label of the deepest clickable node containing (x, y)
+     * so ToolRouter can require Haan/Nahi confirmation on Send/Pay/Buy/Delete buttons.
+     */
+    fun describeNodeAt(x: Float, y: Float): String? {
+        val root = rootInActiveWindow ?: return null
+        val xi = x.toInt()
+        val yi = y.toInt()
+        val bounds = Rect()
+        var bestLabel: String? = null
+        var bestArea = Int.MAX_VALUE
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            node.getBoundsInScreen(bounds)
+            if (bounds.contains(xi, yi)) {
+                val area = bounds.width() * bounds.height()
+                val label = sequenceOf(
+                    node.text?.toString(),
+                    node.contentDescription?.toString(),
+                    node.viewIdResourceName?.substringAfterLast('/'),
+                ).firstOrNull { !it.isNullOrBlank() }?.trim()
+                if (!label.isNullOrEmpty() && area in 1 until bestArea && (node.isClickable || area < 180_000)) {
+                    bestArea = area
+                    bestLabel = label
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+        }
+        return bestLabel
+    }
+
+    fun isFocusedFieldSensitive(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        if (focused.isPassword) return true
+        val hint = "${focused.hintText ?: ""} ${focused.contentDescription ?: ""} ${focused.viewIdResourceName ?: ""}"
+        return SensitiveTextFilter.isSensitiveText(hint) || SensitiveTextFilter.isRiskyActionLabel(hint)
     }
 
     suspend fun tryTapWhatsAppSend(timeoutMs: Long = 3_500L): Boolean {
@@ -120,6 +178,9 @@ class PariAccessibilityService : AccessibilityService() {
         return false
     }
 
+    /**
+     * Bug #24 fix: supports YouTube view IDs AND both English + Hindi labels.
+     */
     suspend fun tryTapFirstYouTubeResult(timeoutMs: Long = 4_000L): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -136,21 +197,40 @@ class PariAccessibilityService : AccessibilityService() {
     }
 
     private fun findFirstPlayableYouTubeVideo(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        // 1) Try known YouTube result view IDs first
+        for (viewId in YOUTUBE_RESULT_VIEW_IDS) {
+            val matches = root.findAccessibilityNodeInfosByViewId(viewId)
+            val candidate = matches.firstOrNull { it.isVisibleToUser }
+            if (candidate != null) return candidate
+        }
+        // 2) Fallback to English + Hindi video metadata labels
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
             val desc = node.contentDescription?.toString().orEmpty()
-            val isVideoCandidate = (desc.contains("minute", ignoreCase = true) ||
-                desc.contains("second", ignoreCase = true) ||
-                desc.contains("views", ignoreCase = true) ||
-                desc.contains("ago", ignoreCase = true)) && desc.length > 20
+            val lower = desc.lowercase()
+            val isVideoCandidate = desc.length > 16 && YOUTUBE_TIME_AND_VIEW_TOKENS.any { lower.contains(it) }
             if (isVideoCandidate) return node
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
             }
         }
         return null
+    }
+
+    private fun hasPasswordOrSensitiveNode(node: AccessibilityNodeInfo, depth: Int): Boolean {
+        if (depth > 18) return false
+        if (node.isPassword) return true
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        if (id.contains("otp") || id.contains("pin") || id.contains("cvv") || id.contains("password")) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (hasPasswordOrSensitiveNode(child, depth + 1)) return true
+        }
+        return false
     }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
@@ -217,8 +297,15 @@ class PariAccessibilityService : AccessibilityService() {
         var instance: PariAccessibilityService? = null
             private set
 
-        private val OTP_REDACT_REGEX =
-            Regex("""(?i)\b(?:otp|one[- ]time password|cvv|pin|passcode)\D{0,12}\d{4,8}\b""")
+        private val YOUTUBE_RESULT_VIEW_IDS = listOf(
+            "com.google.android.youtube:id/video_info_view",
+            "com.google.android.youtube:id/title",
+        )
+
+        private val YOUTUBE_TIME_AND_VIEW_TOKENS = listOf(
+            "minute", "second", "hour", "views", "ago", "play video",
+            "मिनट", "सेकंड", "घंटे", "व्यू", "पहले", "वीडियो चलाएं",
+        )
 
         fun isEnabledInSettings(context: Context): Boolean {
             if (instance != null) return true

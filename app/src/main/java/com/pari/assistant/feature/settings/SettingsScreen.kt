@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -126,10 +127,16 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(PariColors.Bg)
+            .background(PariColors.Bg),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+    LazyColumn(
+        modifier = Modifier
+            .widthIn(max = 720.dp)
+            .fillMaxSize()
             .padding(WindowInsets.statusBars.asPaddingValues()),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -493,6 +500,7 @@ fun SettingsScreen(
                 }
             }
         }
+    }
     }
 }
 

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.pari.assistant.core.security.SensitiveTextFilter
 import java.util.concurrent.CopyOnWriteArrayList
 
 data class IncomingMessageEntry(
@@ -20,9 +21,19 @@ data class IncomingMessageEntry(
     val replyAction: Notification.Action?,
 )
 
+sealed class ReplyResult {
+    data class Sent(val sender: String) : ReplyResult()
+    data object NotFound : ReplyResult()
+    data class Ambiguous(val candidates: List<String>) : ReplyResult()
+}
+
 /**
  * Reads & replies to WhatsApp notifications via RemoteInput.
- * Strictly ignores OTP, banking, UPI, and password-like notifications (Constraint C5).
+ *
+ * Bug #19 fix: exact normalized sender match first; if multiple distinct senders match
+ *              a partial query, returns ReplyResult.Ambiguous so Pari asks the user instead
+ *              of replying to the wrong person!
+ * Bug #20 fix: uses SensitiveTextFilter (catches OTP digits before OR after keyword, EN + HI).
  */
 class PariNotificationListenerService : NotificationListenerService() {
 
@@ -50,8 +61,7 @@ class PariNotificationListenerService : NotificationListenerService() {
             ?: return
 
         if (title.isEmpty() || text.isEmpty()) return
-        // Hard privacy gate: never cache OTPs or financial alerts
-        if (isSensitiveOtpOrBank(title, text)) return
+        if (SensitiveTextFilter.isSensitiveText("$title $text")) return
 
         val replyAction = notif.notification.actions?.firstOrNull { action ->
             action.remoteInputs?.isNotEmpty() == true
@@ -75,11 +85,6 @@ class PariNotificationListenerService : NotificationListenerService() {
     companion object {
         private const val MAX_CACHED_MESSAGES = 40
         private val WHATSAPP_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
-        private val SENSITIVE_KEYWORDS = listOf(
-            "otp", "one time password", "one-time password", "verification code",
-            "cvv", "atm pin", "upi pin", "netbanking", "debited", "credited", "a/c",
-            "bank alert", "transaction password", "mpin",
-        )
 
         @Volatile
         var instance: PariNotificationListenerService? = null
@@ -102,34 +107,51 @@ class PariNotificationListenerService : NotificationListenerService() {
             return if (q.isEmpty()) {
                 recentMessages.take(8)
             } else {
-                recentMessages.filter { it.sender.lowercase().contains(q) }.take(8)
+                val exact = recentMessages.filter { it.sender.trim().lowercase() == q }
+                if (exact.isNotEmpty()) exact.take(8)
+                else recentMessages.filter { it.sender.lowercase().contains(q) }.take(8)
             }
         }
 
-        fun replyViaRemoteInput(context: Context, contactQuery: String, message: String): Boolean {
+        fun replyViaRemoteInputStrict(
+            context: Context,
+            contactQuery: String,
+            message: String,
+        ): ReplyResult {
             val q = contactQuery.trim().lowercase()
-            val entry = recentMessages.firstOrNull {
-                it.sender.lowercase().contains(q) && it.replyAction != null
-            } ?: return false
-            val action = entry.replyAction ?: return false
-            val remoteInputs = action.remoteInputs ?: return false
+            val replyable = recentMessages.filter { it.replyAction != null }
+
+            // 1) Prefer exact match
+            val exact = replyable.firstOrNull { it.sender.trim().lowercase() == q }
+            val chosen = if (exact != null) {
+                exact
+            } else {
+                // 2) Otherwise require an unambiguous single distinct sender
+                val distinctMatches = replyable
+                    .filter { it.sender.lowercase().contains(q) }
+                    .distinctBy { it.sender.trim().lowercase() }
+                when (distinctMatches.size) {
+                    0 -> return ReplyResult.NotFound
+                    1 -> distinctMatches.first()
+                    else -> return ReplyResult.Ambiguous(distinctMatches.map { it.sender })
+                }
+            }
+
+            val action = chosen.replyAction ?: return ReplyResult.NotFound
+            val remoteInputs = action.remoteInputs ?: return ReplyResult.NotFound
             val intent = Intent()
             val bundle = Bundle()
             for (input in remoteInputs) {
                 bundle.putCharSequence(input.resultKey, message)
             }
             RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
-            return runCatching {
+            val sent = runCatching {
                 action.actionIntent.send(context, 0, intent)
                 true
             }.recoverCatching { ex ->
                 if (ex is PendingIntent.CanceledException) false else throw ex
             }.getOrDefault(false)
-        }
-
-        private fun isSensitiveOtpOrBank(title: String, text: String): Boolean {
-            val combined = "$title $text".lowercase()
-            return SENSITIVE_KEYWORDS.any { combined.contains(it) }
+            return if (sent) ReplyResult.Sent(chosen.sender) else ReplyResult.NotFound
         }
     }
 }

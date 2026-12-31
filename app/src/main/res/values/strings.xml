@@ -51,6 +51,9 @@
     <string name="confirm_make_call">%1$s ko call laga doon?</string>
     <string name="confirm_screenshot">Screenshot le loon?</string>
     <string name="confirm_generic">Ye action kar doon?</string>
+    <string name="confirm_channel_name">Pari Action Confirmations</string>
+    <string name="confirm_channel_desc">Lets you confirm or cancel risky actions from outside the app.</string>
+    <string name="tap_to_open_hint">Tap to open</string>
     <string name="permission_enable">Enable</string>
     <string name="permission_missing_banner">%1$s chahiye is kaam ke liye.</string>
 
@@ -68,6 +71,9 @@
     <string name="scan_hint_screen">Current screen Pari ko dikhane ke liye capture dabao</string>
     <string name="scan_hint_live">Live 1 fps stream chal rahi hai</string>
     <string name="scan_sent">Image sent to Pari!</string>
+    <string name="scan_queued">Connect ho rahi hoon — image queue ho gayi!</string>
+    <string name="scan_failed">Image send nahi ho paayi — retry karo</string>
+    <string name="scan_stop_capture">Stop Capture</string>
     <string name="scan_camera_permission">Camera permission chahiye taaki main dekh sakoon.</string>
     <string name="scan_grant_camera">Allow Camera</string>
 

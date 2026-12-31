@@ -51,6 +51,9 @@
     <string name="confirm_make_call">%1$s को कॉल लगा दूँ?</string>
     <string name="confirm_screenshot">स्क्रीनशॉट ले लूँ?</string>
     <string name="confirm_generic">क्या यह काम कर दूँ?</string>
+    <string name="confirm_channel_name">परी एक्शन पुष्टि</string>
+    <string name="confirm_channel_desc">ऐप के बाहर से जोखिम भरे एक्शन की पुष्टि या रद्द करने के लिए।</string>
+    <string name="tap_to_open_hint">खोलने के लिए टैप करें</string>
     <string name="permission_enable">चालू करें</string>
     <string name="permission_missing_banner">इस काम के लिए %1$s चाहिए।</string>
 
@@ -68,6 +71,9 @@
     <string name="scan_hint_screen">मौजूदा स्क्रीन परी को दिखाने के लिए कैप्चर दबाएं</string>
     <string name="scan_hint_live">लाइव 1 fps स्ट्रीम चल रही है</string>
     <string name="scan_sent">इमेज परी को भेजी गई!</string>
+    <string name="scan_queued">कनेक्ट हो रही हूँ — इमेज कतार में है!</string>
+    <string name="scan_failed">इमेज नहीं भेजी जा सकी — दोबारा कोशिश करें</string>
+    <string name="scan_stop_capture">कैप्चर बंद करें</string>
     <string name="scan_camera_permission">देखने के लिए कैमरा अनुमति चाहिए।</string>
     <string name="scan_grant_camera">कैमरा चालू करें</string>
 

@@ -1,8 +1,10 @@
 package com.pari.assistant.core.gemini
 
+import android.content.Context
 import android.util.Base64
 import com.pari.assistant.core.audio.AudioRecordSource
 import com.pari.assistant.core.audio.AudioTrackSink
+import com.pari.assistant.core.audio.WakeWordDetector
 import com.pari.assistant.core.config.PariConstants
 import com.pari.assistant.core.network.NetworkMonitor
 import com.pari.assistant.core.security.ApiKeyStore
@@ -11,7 +13,11 @@ import com.pari.assistant.feature.chat.MessageSender
 import com.pari.assistant.feature.chat.TranscriptStore
 import com.pari.assistant.feature.home.LipSyncEngine
 import com.pari.assistant.phonecontrol.PhoneToolDeclarations
+import com.pari.assistant.phonecontrol.ToolDispatchResult
 import com.pari.assistant.phonecontrol.ToolRouter
+import com.pari.assistant.service.PariForegroundService
+import com.pari.assistant.service.ScreenCaptureService
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,22 +36,38 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class SendFrameStatus {
+    SENT,
+    QUEUED,
+    FAILED,
+}
+
 /**
  * Full-duplex Gemini Live API WebSocket client (BidiGenerateContent).
- * Handles:
- *  - Setup handshake with selected voice, persona, memories, and phone control tools
- *  - 16 kHz PCM16LE mic streaming -> realtimeInput.audio
- *  - 24 kHz PCM16LE output -> AudioTrack + LipSyncEngine in the same callback
- *  - Barge-in (interrupted -> instant AudioTrack flush + mouth snap closed)
- *  - Automatic reconnect with exponential backoff (0.5s -> 1s -> 2s -> 4s, max 3 tries)
- *  - Silent session refresh at 15 min so the context window never overflows
- *  - Safe header-first API key delivery (x-goog-api-key) with query fallback on handshake rejection
+ *
+ * Fixes integrated:
+ *  - #1: Parses binary WebSocket frames (onMessage(WebSocket, ByteString))
+ *  - #2: Sends contextWindowCompression + sessionResumption handle & saves newHandle
+ *  - #6: Stops foreground mic + screen capture services cleanly on terminal ERROR
+ *  - #8: Stops ScreenCaptureService when session stops
+ *  - #11: Non-blocking AudioTrackSink queue (never blocks OkHttp callback thread)
+ *  - #13: Guards every WebSocket callback with (webSocket !== this.webSocket) and cancels micJob on reconnect
+ *  - #14: Queues images/text sent before setupComplete and returns SendFrameStatus honestly
+ *  - #17: Sends toolResponse to Gemini after user taps Haan/Nahi on queued confirmations
+ *  - #18: Handles toolCallCancellation by cancelling running tool jobs & pending confirmations
+ *  - #21: Sends API key ONLY in x-goog-api-key header (removed URL query fallback)
+ *  - #25: Push-to-talk release pauses mic and sends audioStreamEnd=true without closing socket
+ *  - #29: Text-only sessions do NOT start microphone recording
  */
 @Singleton
 class LiveSessionClient @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val okHttpClient: OkHttpClient,
     private val json: Json,
     private val apiKeyStore: ApiKeyStore,
@@ -53,11 +75,18 @@ class LiveSessionClient @Inject constructor(
     private val networkMonitor: NetworkMonitor,
     private val audioRecordSource: AudioRecordSource,
     private val audioTrackSink: AudioTrackSink,
+    private val wakeWordDetector: WakeWordDetector,
     private val lipSyncEngine: LipSyncEngine,
     private val transcriptStore: TranscriptStore,
     private val toolRouter: ToolRouter,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private data class QueuedImage(
+        val jpegBytes: ByteArray,
+        val promptText: String?,
+        val isLiveVideoFrame: Boolean,
+    )
 
     private val _state = MutableStateFlow(
         if (networkMonitor.checkCurrentlyOnline()) LiveSessionState.IDLE else LiveSessionState.OFFLINE,
@@ -74,12 +103,15 @@ class LiveSessionClient @Inject constructor(
     val sessionSeconds: StateFlow<Long> = _sessionSeconds.asStateFlow()
 
     private val reconnectPolicy = ReconnectPolicy()
+    private val pendingImages = ConcurrentLinkedQueue<QueuedImage>()
+    private val pendingTexts = ConcurrentLinkedQueue<String>()
+    private val activeToolJobs = ConcurrentHashMap<String, Job>()
 
+    @Volatile
     private var webSocket: WebSocket? = null
-    private var micJob: Job? = null
-    private var timerJob: Job? = null
-    private var refreshJob: Job? = null
-    private var reconnectJob: Job? = null
+
+    @Volatile
+    private var resumptionHandle: String? = null
 
     @Volatile
     private var userRequestedStop = true
@@ -88,10 +120,14 @@ class LiveSessionClient @Inject constructor(
     private var setupComplete = false
 
     @Volatile
-    private var usedQueryFallback = false
+    private var micDesired = false
+
+    private var micJob: Job? = null
+    private var timerJob: Job? = null
+    private var refreshJob: Job? = null
+    private var reconnectJob: Job? = null
 
     init {
-        // React smoothly to connectivity drops / restoration
         scope.launch {
             networkMonitor.isOnline.collect { online ->
                 if (!online) {
@@ -105,7 +141,7 @@ class LiveSessionClient @Inject constructor(
                 } else if (_state.value == LiveSessionState.OFFLINE) {
                     if (!userRequestedStop) {
                         _statusHint.value = "Network aa gaya — reconnect kar rahi hoon…"
-                        connectInternal(useQueryFallback = false)
+                        connectInternal(withMic = micDesired, reuseHandle = true)
                     } else {
                         _state.value = LiveSessionState.IDLE
                         _statusHint.value = null
@@ -113,165 +149,191 @@ class LiveSessionClient @Inject constructor(
                 }
             }
         }
-        // Keep speaker mute flag aligned with "Speak replies aloud" setting
         scope.launch {
             settingsRepository.settingsFlow.collect { s ->
                 audioTrackSink.setMuted(!s.speakRepliesAloud)
+                if (!s.wakeWordEnabled) {
+                    wakeWordDetector.stop()
+                } else if (userRequestedStop && _state.value == LiveSessionState.IDLE) {
+                    startWakeWordIfIdle()
+                }
             }
         }
     }
 
-    fun startSession() {
-        if (_state.value == LiveSessionState.CONNECTING ||
-            _state.value == LiveSessionState.LISTENING ||
-            _state.value == LiveSessionState.SPEAKING ||
-            _state.value == LiveSessionState.THINKING
-        ) {
+    fun startSession(withMic: Boolean = true) {
+        wakeWordDetector.stop()
+        micDesired = withMic
+        if (setupComplete && webSocket != null) {
+            if (withMic && micJob?.isActive != true) {
+                webSocket?.let { startMicLoop(it) }
+                _state.value = LiveSessionState.LISTENING
+            }
+            return
+        }
+        if (_state.value == LiveSessionState.CONNECTING) {
             return
         }
         userRequestedStop = false
         reconnectPolicy.reset()
-        usedQueryFallback = false
         _statusHint.value = null
-        connectInternal(useQueryFallback = false)
+        connectInternal(withMic = withMic, reuseHandle = true)
     }
 
-    fun stopSession() {
+    /**
+     * Bug #25 fix: On push-to-talk release, stop ONLY mic recording and send
+     * realtimeInput.audioStreamEnd=true so the socket stays open for Pari's reply!
+     */
+    fun endPushToTalkStream() {
+        micDesired = false
+        micJob?.cancel()
+        micJob = null
+        _inputVolume.value = 0f
+        val socket = webSocket
+        if (socket != null && setupComplete) {
+            val endFrame = RealtimeInputFrame(
+                realtimeInput = RealtimeInputPayload(audioStreamEnd = true),
+            )
+            socket.send(json.encodeToString(endFrame))
+            if (_state.value == LiveSessionState.LISTENING) {
+                _state.value = LiveSessionState.THINKING
+            }
+        }
+    }
+
+    fun stopSession(keepResumptionHandle: Boolean = false) {
         userRequestedStop = true
+        micDesired = false
         setupComplete = false
+        if (!keepResumptionHandle) {
+            resumptionHandle = null
+        }
         reconnectJob?.cancel()
         micJob?.cancel()
         timerJob?.cancel()
         refreshJob?.cancel()
+        activeToolJobs.values.forEach { it.cancel() }
+        activeToolJobs.clear()
+        toolRouter.clearAllPending()
+        pendingImages.clear()
+        pendingTexts.clear()
         _inputVolume.value = 0f
         _sessionSeconds.value = 0L
         _statusHint.value = null
         lipSyncEngine.snapClosed()
         audioTrackSink.flush()
+        audioTrackSink.abandonFocus()
         closeSocketOnly()
+        PariForegroundService.stop(context)
+        ScreenCaptureService.stop(context)
         _state.value = if (networkMonitor.checkCurrentlyOnline()) {
             LiveSessionState.IDLE
         } else {
             LiveSessionState.OFFLINE
         }
+        startWakeWordIfIdle()
     }
 
-    fun toggleSession() {
-        if (userRequestedStop || _state.value == LiveSessionState.IDLE ||
-            _state.value == LiveSessionState.ERROR || _state.value == LiveSessionState.OFFLINE
-        ) {
-            startSession()
-        } else {
-            stopSession()
-        }
+    fun reconnectForVoiceChange() {
+        if (userRequestedStop) return
+        // Voice config requires a fresh setup without reusing old resumption handle
+        resumptionHandle = null
+        closeSocketOnly()
+        connectInternal(withMic = micDesired, reuseHandle = false)
     }
 
     /**
-     * Reconnect seamlessly when the user picks a new voice while a session is active.
+     * Bug #29 fix: typed messages start a text-only WebSocket session without opening the microphone.
      */
-    fun reconnectForVoiceChange() {
-        if (userRequestedStop) return
-        closeSocketOnly()
-        connectInternal(useQueryFallback = usedQueryFallback)
-    }
-
     fun sendTextMessage(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         transcriptStore.addComplete(MessageSender.USER, clean)
-        if (!setupComplete || webSocket == null) {
-            startSession()
-            scope.launch {
-                repeat(40) {
-                    if (setupComplete && webSocket != null) {
-                        sendClientTextFrame(clean)
-                        return@launch
-                    }
-                    delay(150L)
+        val socket = webSocket
+        if (setupComplete && socket != null) {
+            sendClientTextFrame(socket, clean)
+            return
+        }
+        pendingTexts.add(clean)
+        if (_state.value != LiveSessionState.CONNECTING) {
+            startSession(withMic = false)
+        }
+    }
+
+    /**
+     * Bug #14 fix: returns SENT / QUEUED / FAILED honestly instead of silently dropping frames.
+     */
+    fun sendImageFrame(
+        jpegBytes: ByteArray,
+        promptText: String? = null,
+        isLiveVideoFrame: Boolean = false,
+    ): SendFrameStatus {
+        val socket = webSocket
+        if (socket == null || !setupComplete) {
+            if (!isLiveVideoFrame) {
+                pendingImages.add(QueuedImage(jpegBytes, promptText, false))
+                if (_state.value != LiveSessionState.CONNECTING) {
+                    startSession(withMic = false)
                 }
+                return SendFrameStatus.QUEUED
             }
-            return
+            return SendFrameStatus.FAILED
         }
-        sendClientTextFrame(clean)
-    }
-
-    fun sendImageFrame(jpegBytes: ByteArray, promptText: String? = null, isLiveVideoFrame: Boolean = false) {
-        val socket = webSocket ?: run {
-            startSession()
-            return
-        }
-        if (!setupComplete) return
-        val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-        val blob = InlineBlob(mimeType = "image/jpeg", data = b64)
-        if (isLiveVideoFrame) {
-            val frame = RealtimeInputFrame(realtimeInput = RealtimeInputPayload(video = blob))
-            socket.send(json.encodeToString(frame))
+        return if (transmitImage(socket, jpegBytes, promptText, isLiveVideoFrame)) {
+            SendFrameStatus.SENT
         } else {
-            val parts = buildList {
-                add(ClientPart(inlineData = blob))
-                add(ClientPart(text = promptText ?: "Dekho is image mein kya hai aur zaroorat ho toh madad karo."))
-            }
-            val frame = ClientContentFrame(
-                clientContent = ClientContentPayload(
-                    turns = listOf(ClientTurn(role = "user", parts = parts)),
-                    turnComplete = true,
-                ),
-            )
-            _state.value = LiveSessionState.THINKING
-            socket.send(json.encodeToString(frame))
+            SendFrameStatus.FAILED
         }
     }
 
-    fun confirmPendingTool() {
+    fun confirmPendingTool(callId: String? = null) {
         scope.launch {
-            val result = toolRouter.confirmPending() ?: return@launch
-            val msg = result["message"]?.toString()?.trim('"') ?: "Done"
+            val executed = toolRouter.confirm(callId) ?: return@launch
+            val msg = executed.response["message"]?.toString()?.trim('"') ?: "Done"
             transcriptStore.addComplete(MessageSender.SYSTEM, msg)
+            sendToolResponse(executed.callId, executed.toolName, executed.response)
         }
     }
 
-    fun rejectPendingTool() {
-        toolRouter.dismissConfirmation()
+    fun rejectPendingTool(callId: String? = null) {
+        val executed = toolRouter.reject(callId) ?: return
         transcriptStore.addComplete(MessageSender.SYSTEM, "Action cancelled.")
+        sendToolResponse(executed.callId, executed.toolName, executed.response)
     }
 
-    private fun connectInternal(useQueryFallback: Boolean) {
+    private fun connectInternal(withMic: Boolean, reuseHandle: Boolean) {
         scope.launch {
             if (!networkMonitor.checkCurrentlyOnline()) {
-                _state.value = LiveSessionState.OFFLINE
-                _statusHint.value = "Offline — network check karo"
+                failTerminally(LiveSessionState.OFFLINE, "Offline — network check karo")
                 return@launch
             }
             val apiKey = apiKeyStore.getKey()
             if (apiKey.isNullOrBlank()) {
-                userRequestedStop = true
-                _state.value = LiveSessionState.ERROR
-                _statusHint.value = "Settings mein Gemini API key daalo"
+                failTerminally(LiveSessionState.ERROR, "Settings mein Gemini API key daalo")
                 return@launch
             }
 
+            closeSocketOnly()
             _state.value = LiveSessionState.CONNECTING
             setupComplete = false
             audioTrackSink.start()
 
-            val url = if (useQueryFallback) {
-                "${PariConstants.LIVE_WS_ENDPOINT}?key=$apiKey"
-            } else {
-                PariConstants.LIVE_WS_ENDPOINT
-            }
-            val reqBuilder = Request.Builder().url(url)
-            if (!useQueryFallback) {
-                reqBuilder.addHeader("x-goog-api-key", apiKey)
-            }
+            // Bug #21 fix: API key is sent STRICTLY in x-goog-api-key header, NEVER in URL query params!
+            val req = Request.Builder()
+                .url(PariConstants.LIVE_WS_ENDPOINT)
+                .addHeader("x-goog-api-key", apiKey)
+                .build()
 
             val settings = settingsRepository.settingsFlow.first()
             val facts = toolRouter.recentFactsForPersona()
             val personaText = PariPersona.build(settings.language.code, facts)
+            val handleToUse = if (reuseHandle) resumptionHandle else null
 
             val socket = okHttpClient.newWebSocket(
-                reqBuilder.build(),
+                req,
                 object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                    override fun onOpen(ws: WebSocket, response: Response) {
+                        if (ws !== webSocket) return
                         val setup = ClientSetupFrame(
                             setup = SetupPayload(
                                 model = PariConstants.LIVE_MODEL_RESOURCE,
@@ -288,28 +350,39 @@ class LiveSessionClient @Inject constructor(
                                 ),
                                 inputAudioTranscription = EmptyConfig(),
                                 outputAudioTranscription = EmptyConfig(),
+                                contextWindowCompression = ContextWindowCompressionConfig(
+                                    slidingWindow = SlidingWindowConfig(),
+                                ),
+                                sessionResumption = SessionResumptionConfig(handle = handleToUse),
                                 tools = listOf(ToolBundle(functionDeclarations = PhoneToolDeclarations.ALL)),
                             ),
                         )
-                        webSocket.send(json.encodeToString(setup))
+                        ws.send(json.encodeToString(setup))
                     }
 
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        handleServerMessage(webSocket, text)
+                    override fun onMessage(ws: WebSocket, text: String) {
+                        if (ws !== webSocket) return
+                        handleServerMessage(ws, text)
                     }
 
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    // Bug #1 fix: Gemini Live delivers server messages as binary WebSocket frames!
+                    override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                        if (ws !== webSocket) return
+                        handleServerMessage(ws, bytes.utf8())
+                    }
+
+                    override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                        if (ws !== webSocket) return
                         if (userRequestedStop) return
-                        // One automatic fallback to query param if handshake header was rejected
-                        if (!useQueryFallback && (response?.code == 401 || response?.code == 403)) {
-                            usedQueryFallback = true
-                            connectInternal(useQueryFallback = true)
+                        if (response?.code == 401 || response?.code == 403) {
+                            failTerminally(LiveSessionState.ERROR, "Invalid API key — Settings check karo")
                             return
                         }
                         scheduleReconnect()
                     }
 
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                        if (ws !== webSocket) return
                         if (!userRequestedStop && code != 1000) {
                             scheduleReconnect()
                         }
@@ -317,38 +390,55 @@ class LiveSessionClient @Inject constructor(
                 },
             )
             webSocket = socket
+            micDesired = withMic
         }
     }
 
     private fun handleServerMessage(socket: WebSocket, rawJson: String) {
         val frame = runCatching { json.decodeFromString<ServerFrame>(rawJson) }.getOrNull() ?: return
 
+        // Bug #2: track session resumption handle for seamless long sessions
+        frame.sessionResumptionUpdate?.let { upd ->
+            if (upd.resumable == true && !upd.newHandle.isNullOrBlank()) {
+                resumptionHandle = upd.newHandle
+            }
+        }
+
         if (frame.setupComplete != null) {
             setupComplete = true
             reconnectPolicy.reset()
             _statusHint.value = null
-            _state.value = LiveSessionState.LISTENING
-            startMicLoop(socket)
+            _state.value = if (micDesired) LiveSessionState.LISTENING else LiveSessionState.THINKING
+            if (micDesired) {
+                startMicLoop(socket)
+            }
+            flushPendingQueues(socket)
             startSessionTimer()
             scheduleSessionRefresh()
         }
 
+        // Bug #18: cancel in-flight or pending confirmation tool calls requested by server
+        frame.toolCallCancellation?.ids?.takeIf { it.isNotEmpty() }?.let { ids ->
+            val idSet = ids.toSet()
+            ids.forEach { id -> activeToolJobs.remove(id)?.cancel() }
+            toolRouter.cancelPendingByIds(idSet)
+        }
+
         frame.goAway?.let {
             if (!userRequestedStop) {
-                _statusHint.value = "Session refresh ho raha hai…"
+                _statusHint.value = "Session resume ho raha hai…"
                 closeSocketOnly()
-                connectInternal(useQueryFallback = usedQueryFallback)
+                connectInternal(withMic = micDesired, reuseHandle = true)
             }
             return
         }
 
         frame.serverContent?.let { content ->
             if (content.interrupted == true) {
-                // Barge-in: flush speaker queue and shut mouth immediately
                 audioTrackSink.flush()
                 lipSyncEngine.snapClosed()
                 transcriptStore.finishTurn()
-                _state.value = LiveSessionState.LISTENING
+                _state.value = if (micDesired) LiveSessionState.LISTENING else LiveSessionState.IDLE
             }
 
             content.inputTranscription?.text?.let { userChunk ->
@@ -370,8 +460,8 @@ class LiveSessionClient @Inject constructor(
                         if (_state.value != LiveSessionState.SPEAKING) {
                             _state.value = LiveSessionState.SPEAKING
                         }
-                        // Same callback drives speaker playback + lip-sync engine (<=100 ms lag)
                         lipSyncEngine.onPcmChunk(pcm)
+                        // Non-blocking enqueue (Bug #11)
                         audioTrackSink.write(pcm)
                     }
                 }
@@ -381,28 +471,80 @@ class LiveSessionClient @Inject constructor(
                 transcriptStore.finishTurn()
                 lipSyncEngine.snapClosed()
                 if (!userRequestedStop) {
-                    _state.value = LiveSessionState.LISTENING
+                    _state.value = if (micDesired) LiveSessionState.LISTENING else LiveSessionState.IDLE
                 }
             }
         }
 
         frame.toolCall?.functionCalls?.takeIf { it.isNotEmpty() }?.let { calls ->
-            scope.launch {
-                _state.value = LiveSessionState.THINKING
-                val responses = calls.map { call ->
-                    val res = toolRouter.handleCall(call)
-                    FunctionResponseItem(
-                        id = call.id,
-                        name = call.name,
-                        response = res,
-                    )
+            _state.value = LiveSessionState.THINKING
+            calls.forEach { call ->
+                val job = scope.launch {
+                    val dispatch = toolRouter.handleCall(call)
+                    activeToolJobs.remove(call.id)
+                    if (dispatch is ToolDispatchResult.Immediate) {
+                        sendToolResponse(dispatch.callId, dispatch.name, dispatch.response)
+                    }
+                    // ToolDispatchResult.AwaitingConfirmation waits until confirmPendingTool / rejectPendingTool
                 }
-                val reply = ToolResponseFrame(
-                    toolResponse = ToolResponsePayload(functionResponses = responses),
-                )
-                socket.send(json.encodeToString(reply))
+                activeToolJobs[call.id] = job
             }
         }
+    }
+
+    private fun flushPendingQueues(socket: WebSocket) {
+        while (true) {
+            val txt = pendingTexts.poll() ?: break
+            sendClientTextFrame(socket, txt)
+        }
+        while (true) {
+            val img = pendingImages.poll() ?: break
+            transmitImage(socket, img.jpegBytes, img.promptText, img.isLiveVideoFrame)
+        }
+    }
+
+    private fun transmitImage(
+        socket: WebSocket,
+        jpegBytes: ByteArray,
+        promptText: String?,
+        isLiveVideoFrame: Boolean,
+    ): Boolean {
+        val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        val blob = InlineBlob(mimeType = "image/jpeg", data = b64)
+        return if (isLiveVideoFrame) {
+            val frame = RealtimeInputFrame(realtimeInput = RealtimeInputPayload(video = blob))
+            socket.send(json.encodeToString(frame))
+        } else {
+            val parts = buildList {
+                add(ClientPart(inlineData = blob))
+                add(ClientPart(text = promptText ?: "Dekho is image mein kya hai aur zaroorat ho toh madad karo."))
+            }
+            val frame = ClientContentFrame(
+                clientContent = ClientContentPayload(
+                    turns = listOf(ClientTurn(role = "user", parts = parts)),
+                    turnComplete = true,
+                ),
+            )
+            _state.value = LiveSessionState.THINKING
+            socket.send(json.encodeToString(frame))
+        }
+    }
+
+    private fun sendToolResponse(
+        callId: String,
+        toolName: String,
+        response: kotlinx.serialization.json.JsonObject,
+    ) {
+        val socket = webSocket ?: return
+        if (!setupComplete) return
+        val reply = ToolResponseFrame(
+            toolResponse = ToolResponsePayload(
+                functionResponses = listOf(
+                    FunctionResponseItem(id = callId, name = toolName, response = response),
+                ),
+            ),
+        )
+        socket.send(json.encodeToString(reply))
     }
 
     private fun startMicLoop(socket: WebSocket) {
@@ -410,8 +552,9 @@ class LiveSessionClient @Inject constructor(
         micJob = scope.launch {
             audioRecordSource.streamPcm(
                 onChunk = { pcm, len, level ->
+                    if (socket !== webSocket) return@streamPcm
                     _inputVolume.value = level
-                    if (!setupComplete || userRequestedStop) return@streamPcm
+                    if (!setupComplete || userRequestedStop || !micDesired) return@streamPcm
                     val slice = if (len == pcm.size) pcm else pcm.copyOf(len)
                     val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
                     val frame = RealtimeInputFrame(
@@ -425,8 +568,7 @@ class LiveSessionClient @Inject constructor(
                     socket.send(json.encodeToString(frame))
                 },
                 onError = { msg ->
-                    _statusHint.value = msg
-                    _state.value = LiveSessionState.ERROR
+                    failTerminally(LiveSessionState.ERROR, msg)
                 },
             )
         }
@@ -449,21 +591,22 @@ class LiveSessionClient @Inject constructor(
             delay(PariConstants.MAX_SESSION_DURATION_MS)
             if (!userRequestedStop) {
                 closeSocketOnly()
-                connectInternal(useQueryFallback = usedQueryFallback)
+                connectInternal(withMic = micDesired, reuseHandle = true)
             }
         }
     }
 
     private fun scheduleReconnect() {
         if (userRequestedStop) return
+        closeSocketOnly()
         val delayMs = reconnectPolicy.nextDelayMs()
         if (delayMs == null) {
-            _state.value = if (networkMonitor.checkCurrentlyOnline()) {
+            val targetState = if (networkMonitor.checkCurrentlyOnline()) {
                 LiveSessionState.ERROR
             } else {
                 LiveSessionState.OFFLINE
             }
-            _statusHint.value = "Connect nahi ho paayi — Retry dabao"
+            failTerminally(targetState, "Connect nahi ho paayi — Retry dabao")
             return
         }
         _statusHint.value = "Network issue — reconnect kar rahi hoon…"
@@ -472,13 +615,36 @@ class LiveSessionClient @Inject constructor(
         reconnectJob = scope.launch {
             delay(delayMs)
             if (!userRequestedStop) {
-                connectInternal(useQueryFallback = usedQueryFallback)
+                connectInternal(withMic = micDesired, reuseHandle = true)
             }
         }
     }
 
-    private fun sendClientTextFrame(text: String) {
-        val socket = webSocket ?: return
+    /**
+     * Bug #6 & #8 fix: cleanly closes socket, stops foreground mic & screen capture services
+     * on terminal errors so the user never sees a stuck "listening" notification.
+     */
+    private fun failTerminally(finalState: LiveSessionState, message: String) {
+        userRequestedStop = true
+        micDesired = false
+        setupComplete = false
+        reconnectJob?.cancel()
+        micJob?.cancel()
+        timerJob?.cancel()
+        refreshJob?.cancel()
+        _inputVolume.value = 0f
+        _sessionSeconds.value = 0L
+        lipSyncEngine.snapClosed()
+        audioTrackSink.flush()
+        audioTrackSink.abandonFocus()
+        closeSocketOnly()
+        PariForegroundService.stop(context)
+        ScreenCaptureService.stop(context)
+        _statusHint.value = message
+        _state.value = finalState
+    }
+
+    private fun sendClientTextFrame(socket: WebSocket, text: String) {
         val frame = ClientContentFrame(
             clientContent = ClientContentPayload(
                 turns = listOf(
@@ -494,7 +660,23 @@ class LiveSessionClient @Inject constructor(
     private fun closeSocketOnly() {
         setupComplete = false
         micJob?.cancel()
-        webSocket?.close(1000, "closed")
+        micJob = null
+        timerJob?.cancel()
+        refreshJob?.cancel()
+        val old = webSocket
         webSocket = null
+        old?.close(1000, "closed")
+    }
+
+    private fun startWakeWordIfIdle() {
+        scope.launch {
+            val enabled = settingsRepository.settingsFlow.first().wakeWordEnabled
+            if (enabled && userRequestedStop && networkMonitor.checkCurrentlyOnline()) {
+                wakeWordDetector.start {
+                    PariForegroundService.start(context)
+                    startSession(withMic = true)
+                }
+            }
+        }
     }
 }

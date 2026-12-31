@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import com.pari.assistant.core.lifecycle.AppVisibilityTracker
+import com.pari.assistant.service.ConfirmNotificationHelper
+import com.pari.assistant.service.PariAccessibilityService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -11,10 +14,43 @@ import kotlinx.serialization.json.put
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Bug #7 fix: Android 10+ blocks background Activity launches unless Pari is foreground,
+ * has Accessibility enabled, or has Overlay permission. Check first and fall back honestly
+ * to a tap-to-open notification instead of falsely returning "ok".
+ */
 @Singleton
 class AppLauncher @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+    fun launchSafely(intent: Intent, successMessage: String, notifTitle: String): JsonObject {
+        val canStartDirectly = AppVisibilityTracker.currentlyForeground ||
+            Settings.canDrawOverlays(context) ||
+            PariAccessibilityService.isEnabledInSettings(context)
+
+        if (!canStartDirectly) {
+            ConfirmNotificationHelper.postTapToOpenNotification(context, notifTitle, intent)
+            return buildJsonObject {
+                put("status", "needs_tap")
+                put(
+                    "message",
+                    "Android blocks background app launches without Overlay or Accessibility. " +
+                        "Posted a notification — tap it to open $notifTitle.",
+                )
+            }
+        }
+        return runCatching {
+            context.startActivity(intent)
+            ok(successMessage)
+        }.getOrElse {
+            ConfirmNotificationHelper.postTapToOpenNotification(context, notifTitle, intent)
+            buildJsonObject {
+                put("status", "needs_tap")
+                put("message", "Could not open directly — posted a notification to tap for $notifTitle.")
+            }
+        }
+    }
+
     fun openApp(appName: String): JsonObject {
         val query = appName.trim().lowercase()
         if (query.isEmpty()) return err("App name is empty")
@@ -32,14 +68,12 @@ class AppLauncher @Inject constructor(
         if (partial == null) {
             return err("Could not find installed app matching '$appName'")
         }
+        val label = partial.loadLabel(pm).toString()
         val pkg = partial.activityInfo.packageName
         val launch = pm.getLaunchIntentForPackage(pkg)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } ?: return err("App '$appName' cannot be launched")
-        return runCatching {
-            context.startActivity(launch)
-            ok("Opened ${partial.loadLabel(pm)}")
-        }.getOrElse { err("Failed to open $appName") }
+        return launchSafely(launch, "Opened $label", label)
     }
 
     fun openUrl(rawUrl: String): JsonObject {
@@ -53,10 +87,7 @@ class AppLauncher @Inject constructor(
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return runCatching {
-            context.startActivity(intent)
-            ok("Opened $normalized")
-        }.getOrElse { err("Could not open link") }
+        return launchSafely(intent, "Opened $normalized", "Open link")
     }
 
     fun searchWeb(query: String): JsonObject {
@@ -71,14 +102,8 @@ class AppLauncher @Inject constructor(
             Uri.parse("https://www.google.com/search?q=${Uri.encode(q)}"),
         ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
 
-        return runCatching {
-            if (searchIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(searchIntent)
-            } else {
-                context.startActivity(fallback)
-            }
-            ok("Searching Google for $q")
-        }.getOrElse { err("Could not open search") }
+        val target = if (searchIntent.resolveActivity(context.packageManager) != null) searchIntent else fallback
+        return launchSafely(target, "Searching Google for $q", "Search: $q")
     }
 
     fun navigateTo(place: String): JsonObject {
@@ -96,14 +121,8 @@ class AppLauncher @Inject constructor(
             Uri.parse("geo:0,0?q=${Uri.encode(q)}"),
         ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
 
-        return runCatching {
-            if (navIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(navIntent)
-            } else {
-                context.startActivity(fallback)
-            }
-            ok("Starting navigation to $q")
-        }.getOrElse { err("Maps app unavailable") }
+        val target = if (navIntent.resolveActivity(context.packageManager) != null) navIntent else fallback
+        return launchSafely(target, "Starting navigation to $q", "Maps: $q")
     }
 
     fun openSettingsPanel(panel: String): JsonObject {
@@ -120,10 +139,7 @@ class AppLauncher @Inject constructor(
             else -> Settings.ACTION_SETTINGS
         }
         val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching {
-            context.startActivity(intent)
-            ok("Opened $panel settings")
-        }.getOrElse { err("Could not open $panel settings") }
+        return launchSafely(intent, "Opened $panel settings", "$panel settings")
     }
 }
 
@@ -141,10 +157,4 @@ internal fun permissionDenied(permissionCode: String, message: String): JsonObje
     put("status", "permission_denied")
     put("permission", permissionCode)
     put("message", message)
-}
-
-internal fun needsConfirmation(toolName: String, prompt: String): JsonObject = buildJsonObject {
-    put("status", "needs_confirmation")
-    put("tool", toolName)
-    put("message", prompt)
 }

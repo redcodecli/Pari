@@ -108,7 +108,7 @@ class OverlayBubbleService : Service() {
                     MotionEvent.ACTION_UP -> {
                         if (abs(event.rawX - touchX) < 12f && abs(event.rawY - touchY) < 12f) {
                             val open = Intent(this, MainActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                             }
                             startActivity(open)
                         }
@@ -120,7 +120,7 @@ class OverlayBubbleService : Service() {
             wm.addView(view, params)
             bubbleView = view
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.provider.Settings
 import com.pari.assistant.core.permissions.PariPermissionId
+import com.pari.assistant.core.security.SensitiveTextFilter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -113,11 +114,10 @@ class SystemControlTools @Inject constructor(
         val clip = clipboardManager.primaryClip ?: return ok("Clipboard is empty")
         val text = clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         if (text.isBlank()) return ok("Clipboard is empty")
-        // Do not read out OTP-like short numeric codes
-        val safe = if (Regex("""\b\d{4,8}\b""").containsMatchIn(text) && text.length <= 24) {
-            "[Hidden sensitive numeric code]"
+        val safe = if (SensitiveTextFilter.isSensitiveText(text) || SensitiveTextFilter.isShortNumericCode(text)) {
+            "[Hidden sensitive OTP/code]"
         } else {
-            text.take(500)
+            SensitiveTextFilter.redactOtpSequences(text.take(500))
         }
         return buildJsonObject {
             put("status", "ok")

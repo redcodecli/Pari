@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * Typed kotlinx.serialization wire models for Gemini Live API (BidiGenerateContent).
- * Zero Map<String, Any> usage.
+ * Includes contextWindowCompression, sessionResumption, audioStreamEnd, and toolCallCancellation.
  */
 @Serializable
 data class ClientSetupFrame(
@@ -20,7 +20,24 @@ data class SetupPayload(
     val systemInstruction: SystemInstructionPayload,
     val inputAudioTranscription: EmptyConfig = EmptyConfig(),
     val outputAudioTranscription: EmptyConfig = EmptyConfig(),
+    val contextWindowCompression: ContextWindowCompressionConfig = ContextWindowCompressionConfig(),
+    val sessionResumption: SessionResumptionConfig = SessionResumptionConfig(),
     val tools: List<ToolBundle> = emptyList(),
+)
+
+@Serializable
+data class ContextWindowCompressionConfig(
+    val slidingWindow: SlidingWindowConfig = SlidingWindowConfig(),
+)
+
+@Serializable
+data class SlidingWindowConfig(
+    val targetTokens: Long? = null,
+)
+
+@Serializable
+data class SessionResumptionConfig(
+    val handle: String? = null,
 )
 
 @Serializable
@@ -82,6 +99,7 @@ data class RealtimeInputPayload(
     val audio: InlineBlob? = null,
     val video: InlineBlob? = null,
     val text: String? = null,
+    val audioStreamEnd: Boolean? = null,
 )
 
 @Serializable
@@ -138,6 +156,8 @@ data class ServerFrame(
     val setupComplete: JsonObject? = null,
     val serverContent: ServerContentPayload? = null,
     val toolCall: ServerToolCallPayload? = null,
+    val toolCallCancellation: ServerToolCallCancellationPayload? = null,
+    val sessionResumptionUpdate: SessionResumptionUpdatePayload? = null,
     val goAway: GoAwayPayload? = null,
 )
 
@@ -177,6 +197,17 @@ data class ServerFunctionCall(
     val id: String = "",
     val name: String,
     val args: JsonObject = JsonObject(emptyMap()),
+)
+
+@Serializable
+data class ServerToolCallCancellationPayload(
+    val ids: List<String> = emptyList(),
+)
+
+@Serializable
+data class SessionResumptionUpdatePayload(
+    val newHandle: String? = null,
+    val resumable: Boolean? = null,
 )
 
 @Serializable

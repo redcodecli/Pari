@@ -1,10 +1,16 @@
 package com.pari.assistant.phonecontrol
 
+import android.content.Context
 import com.pari.assistant.core.gemini.MissingPermissionBanner
 import com.pari.assistant.core.gemini.PendingConfirmation
 import com.pari.assistant.core.gemini.ServerFunctionCall
+import com.pari.assistant.core.lifecycle.AppVisibilityTracker
 import com.pari.assistant.core.permissions.PariPermissionId
+import com.pari.assistant.core.security.SensitiveTextFilter
 import com.pari.assistant.core.settings.SettingsRepository
+import com.pari.assistant.service.ConfirmNotificationHelper
+import com.pari.assistant.service.PariAccessibilityService
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,13 +25,30 @@ import kotlinx.serialization.json.jsonPrimitive
 import javax.inject.Inject
 import javax.inject.Singleton
 
+sealed class ToolDispatchResult {
+    data class Immediate(val callId: String, val name: String, val response: JsonObject) : ToolDispatchResult()
+    data class AwaitingConfirmation(val pending: PendingConfirmation) : ToolDispatchResult()
+}
+
+data class ExecutedConfirmation(
+    val callId: String,
+    val toolName: String,
+    val response: JsonObject,
+)
+
 /**
  * Routes Gemini Live tool calls to real Kotlin phone control classes.
- * Enforces explicit Haan/Nahi confirmation for calls, WhatsApp, SMS, and screenshots
- * whenever the user has "Confirm before sending messages/calls" enabled (default ON).
+ *
+ * Fixes included:
+ *  - Bug #15: Risky tap targets (Send/Pay/Buy/Delete/Confirm/etc.) and sensitive type_text fields require confirm
+ *  - Bug #16: Shows actionable Haan/Nahi notification when Pari is in the background
+ *  - Bug #17: Maintains a FIFO queue of pending confirmations (never overwrites!) and returns real
+ *             toolResponse to Gemini only after user confirms or rejects
+ *  - Bug #18: Supports cancelling pending confirmations on toolCallCancellation
  */
 @Singleton
 class ToolRouter @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val appLauncher: AppLauncher,
     private val alarmTimerTool: AlarmTimerTool,
     private val systemControlTools: SystemControlTools,
@@ -36,6 +59,9 @@ class ToolRouter @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val json: Json,
 ) {
+    private val queueLock = Any()
+    private val confirmationQueue = ArrayDeque<PendingConfirmation>()
+
     private val _pendingConfirmation = MutableStateFlow<PendingConfirmation?>(null)
     val pendingConfirmation: StateFlow<PendingConfirmation?> = _pendingConfirmation.asStateFlow()
 
@@ -46,35 +72,129 @@ class ToolRouter @Inject constructor(
         _missingPermission.value = null
     }
 
-    fun dismissConfirmation() {
-        _pendingConfirmation.value = null
-    }
-
-    suspend fun handleCall(call: ServerFunctionCall): JsonObject {
+    suspend fun handleCall(call: ServerFunctionCall): ToolDispatchResult {
         val confirmRequired = settingsRepository.settingsFlow.first().confirmBeforeActions
-        if (confirmRequired && call.name in CONFIRM_GATED_TOOLS) {
-            val prompt = buildConfirmPrompt(call.name, call.args)
-            _pendingConfirmation.value = PendingConfirmation(
-                callId = call.id,
-                toolName = call.name,
-                promptText = prompt,
-                argsJson = call.args.toString(),
-            )
-            return needsConfirmation(call.name, prompt)
+        if (confirmRequired) {
+            val riskyPrompt = evaluateConfirmationPrompt(call.name, call.args)
+            if (riskyPrompt != null) {
+                val pending = PendingConfirmation(
+                    callId = call.id,
+                    toolName = call.name,
+                    promptText = riskyPrompt,
+                    argsJson = call.args.toString(),
+                )
+                enqueueConfirmation(pending)
+                if (!AppVisibilityTracker.currentlyForeground) {
+                    ConfirmNotificationHelper.showConfirmNotification(context, pending)
+                }
+                return ToolDispatchResult.AwaitingConfirmation(pending)
+            }
         }
-        return executeDirect(call.name, call.args)
+        return ToolDispatchResult.Immediate(
+            callId = call.id,
+            name = call.name,
+            response = executeDirect(call.name, call.args),
+        )
     }
 
-    suspend fun confirmPending(): JsonObject? {
-        val pending = _pendingConfirmation.value ?: return null
-        _pendingConfirmation.value = null
+    suspend fun confirm(callId: String? = null): ExecutedConfirmation? {
+        val pending = popConfirmation(callId) ?: return null
+        ConfirmNotificationHelper.cancel(context, pending.callId)
         val args = runCatching { json.parseToJsonElement(pending.argsJson).jsonObject }
             .getOrDefault(JsonObject(emptyMap()))
-        return executeDirect(pending.toolName, args)
+        val res = executeDirect(pending.toolName, args)
+        return ExecutedConfirmation(pending.callId, pending.toolName, res)
+    }
+
+    fun reject(callId: String? = null): ExecutedConfirmation? {
+        val pending = popConfirmation(callId) ?: return null
+        ConfirmNotificationHelper.cancel(context, pending.callId)
+        return ExecutedConfirmation(
+            callId = pending.callId,
+            toolName = pending.toolName,
+            response = err("User declined this action."),
+        )
+    }
+
+    fun cancelPendingByIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        synchronized(queueLock) {
+            val iter = confirmationQueue.iterator()
+            while (iter.hasNext()) {
+                val item = iter.next()
+                if (item.callId in ids) {
+                    ConfirmNotificationHelper.cancel(context, item.callId)
+                    iter.remove()
+                }
+            }
+            _pendingConfirmation.value = confirmationQueue.firstOrNull()
+        }
+    }
+
+    fun clearAllPending() {
+        synchronized(queueLock) {
+            confirmationQueue.forEach { ConfirmNotificationHelper.cancel(context, it.callId) }
+            confirmationQueue.clear()
+            _pendingConfirmation.value = null
+        }
     }
 
     suspend fun recentFactsForPersona(): List<String> =
         contextAndMemoryTools.recentFactsForPersona()
+
+    private fun enqueueConfirmation(pending: PendingConfirmation) {
+        synchronized(queueLock) {
+            confirmationQueue.addLast(pending)
+            _pendingConfirmation.value = confirmationQueue.firstOrNull()
+        }
+    }
+
+    private fun popConfirmation(callId: String?): PendingConfirmation? {
+        synchronized(queueLock) {
+            val item = if (callId.isNullOrEmpty()) {
+                confirmationQueue.removeFirstOrNull()
+            } else {
+                val found = confirmationQueue.firstOrNull { it.callId == callId }
+                if (found != null) confirmationQueue.remove(found)
+                found
+            }
+            _pendingConfirmation.value = confirmationQueue.firstOrNull()
+            return item
+        }
+    }
+
+    private fun evaluateConfirmationPrompt(name: String, args: JsonObject): String? {
+        return when (name) {
+            "send_whatsapp" -> "WhatsApp bhej doon ${args.str("contact")} ko: \"${args.str("message")}\"?"
+            "send_sms" -> "SMS bhej doon ${args.str("contact")} ko: \"${args.str("message")}\"?"
+            "make_call" -> "${args.str("contact")} ko call laga doon?"
+            "take_screenshot" -> "Screenshot le loon?"
+            "tap" -> {
+                val a11y = PariAccessibilityService.instance ?: return null
+                val (sx, sy) = accessibilityAndScreenTools.scaleToScreenPixels(
+                    args.float("x"),
+                    args.float("y"),
+                    args.bool("normalized", false),
+                )
+                val label = a11y.describeNodeAt(sx, sy) ?: return null
+                if (SensitiveTextFilter.isRiskyActionLabel(label) || SensitiveTextFilter.isSensitiveText(label)) {
+                    "\"$label\" button daba doon?"
+                } else {
+                    null
+                }
+            }
+            "type_text" -> {
+                val a11y = PariAccessibilityService.instance ?: return null
+                val text = args.str("text")
+                if (a11y.isFocusedFieldSensitive() || SensitiveTextFilter.isSensitiveText(text)) {
+                    "Sensitive field mein text type kar doon?"
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
 
     private suspend fun executeDirect(name: String, args: JsonObject): JsonObject {
         val result = when (name) {
@@ -98,7 +218,11 @@ class ToolRouter @Inject constructor(
             "toggle_dnd" -> systemControlTools.toggleDnd(args.bool("on", true))
             "take_screenshot" -> accessibilityAndScreenTools.takeScreenshot()
             "read_screen" -> accessibilityAndScreenTools.readScreen()
-            "tap" -> accessibilityAndScreenTools.tap(args.float("x"), args.float("y"))
+            "tap" -> accessibilityAndScreenTools.tap(
+                args.float("x"),
+                args.float("y"),
+                args.bool("normalized", false),
+            )
             "type_text" -> accessibilityAndScreenTools.typeText(args.str("text"))
             "scroll" -> accessibilityAndScreenTools.scroll(args.str("direction", "down"))
             "press_back" -> accessibilityAndScreenTools.pressBack()
@@ -117,7 +241,6 @@ class ToolRouter @Inject constructor(
             else -> err("Unknown tool '$name'")
         }
 
-        // If any tool returned permission_denied, surface a one-tap Enable banner on HomeScreen
         val status = result["status"]?.jsonPrimitive?.content
         if (status == "permission_denied") {
             val code = result["permission"]?.jsonPrimitive?.content.orEmpty()
@@ -125,14 +248,6 @@ class ToolRouter @Inject constructor(
             _missingPermission.value = MissingPermissionBanner(code, label)
         }
         return result
-    }
-
-    private fun buildConfirmPrompt(name: String, args: JsonObject): String = when (name) {
-        "send_whatsapp" -> "WhatsApp bhej doon ${args.str("contact")} ko: \"${args.str("message")}\"?"
-        "send_sms" -> "SMS bhej doon ${args.str("contact")} ko: \"${args.str("message")}\"?"
-        "make_call" -> "${args.str("contact")} ko call laga doon?"
-        "take_screenshot" -> "Screenshot le loon?"
-        else -> "Ye action kar doon?"
     }
 
     private fun JsonObject.str(key: String, default: String = ""): String =
@@ -146,13 +261,4 @@ class ToolRouter @Inject constructor(
 
     private fun JsonObject.bool(key: String, default: Boolean = false): Boolean =
         this[key]?.jsonPrimitive?.booleanOrNull ?: default
-
-    companion object {
-        private val CONFIRM_GATED_TOOLS = setOf(
-            "send_whatsapp",
-            "send_sms",
-            "make_call",
-            "take_screenshot",
-        )
-    }
 }

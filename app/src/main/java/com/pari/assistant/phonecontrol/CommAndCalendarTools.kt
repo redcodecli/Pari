@@ -13,23 +13,33 @@ import androidx.core.content.ContextCompat
 import com.pari.assistant.core.permissions.PariPermissionId
 import com.pari.assistant.service.PariAccessibilityService
 import com.pari.assistant.service.PariNotificationListenerService
+import com.pari.assistant.service.ReplyResult
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 
 data class ContactMatch(val name: String, val phone: String)
 
+/**
+ * Bug #19 fix: strict exact match + ambiguity reporting for WhatsApp replies and contacts.
+ * Bug #23 fix: strict Calendar time parsing with OffsetDateTime / ZonedDateTime / Instant /
+ *              LocalDateTime / LocalDate; returns an explicit error instead of silently guessing +1h!
+ */
 @Singleton
 class CommAndCalendarTools @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val appLauncher: AppLauncher,
 ) {
     fun searchContacts(nameQuery: String): JsonObject {
         if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
@@ -54,20 +64,31 @@ class CommAndCalendarTools @Inject constructor(
         if (!hasPermission(Manifest.permission.CALL_PHONE)) {
             return permissionDenied(PariPermissionId.PHONE.code, "Phone permission required to call.")
         }
-        val number = resolveNumber(contactOrNumber)
+        val resolved = resolveNumberStrict(contactOrNumber)
+        if (resolved is NumberResolution.Ambiguous) {
+            return buildJsonObject {
+                put("status", "ambiguous")
+                put("message", "Multiple contacts match '$contactOrNumber': ${resolved.names.joinToString(", ")}. Please ask which one.")
+            }
+        }
+        val number = (resolved as? NumberResolution.Found)?.number
             ?: return err("Could not find phone number for '$contactOrNumber'")
         val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(number)}")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return runCatching {
-            context.startActivity(intent)
-            ok("Calling $contactOrNumber")
-        }.getOrElse { err("Could not place call") }
+        return appLauncher.launchSafely(intent, "Calling $contactOrNumber", "Call $contactOrNumber")
     }
 
     @Suppress("DEPRECATION")
     fun sendSms(contactOrNumber: String, message: String): JsonObject {
-        val number = resolveNumber(contactOrNumber)
+        val resolved = resolveNumberStrict(contactOrNumber)
+        if (resolved is NumberResolution.Ambiguous) {
+            return buildJsonObject {
+                put("status", "ambiguous")
+                put("message", "Multiple contacts match '$contactOrNumber': ${resolved.names.joinToString(", ")}. Please ask which one.")
+            }
+        }
+        val number = (resolved as? NumberResolution.Found)?.number
             ?: return err("Could not find phone number for '$contactOrNumber'")
         if (hasPermission(Manifest.permission.SEND_SMS)) {
             return runCatching {
@@ -78,38 +99,52 @@ class CommAndCalendarTools @Inject constructor(
                 ok("SMS sent to $contactOrNumber")
             }.getOrElse { err("SMS failed to send") }
         }
-        // Fallback opens Messages app pre-filled without silently sending
         val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
             putExtra("sms_body", message)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return runCatching {
-            context.startActivity(intent)
-            ok("Opened SMS composer for $contactOrNumber (grant SMS permission for direct send)")
-        }.getOrElse { err("SMS app unavailable") }
+        return appLauncher.launchSafely(
+            intent,
+            "Opened SMS composer for $contactOrNumber (grant SMS permission for direct send)",
+            "SMS to $contactOrNumber",
+        )
     }
 
     suspend fun sendWhatsApp(contact: String, message: String): JsonObject {
-        // 1) Try fast direct reply via NotificationListener RemoteInput if there's a recent notification
-        if (PariNotificationListenerService.isEnabled(context) &&
-            PariNotificationListenerService.replyViaRemoteInput(context, contact, message)
-        ) {
-            return ok("Replied to $contact on WhatsApp")
+        // 1) Try strict exact/unambiguous reply via NotificationListener RemoteInput
+        if (PariNotificationListenerService.isEnabled(context)) {
+            when (val reply = PariNotificationListenerService.replyViaRemoteInputStrict(context, contact, message)) {
+                is ReplyResult.Sent -> return ok("Replied to ${reply.sender} on WhatsApp")
+                is ReplyResult.Ambiguous -> return buildJsonObject {
+                    put("status", "ambiguous")
+                    put(
+                        "message",
+                        "Multiple WhatsApp chats match '$contact': ${reply.candidates.joinToString(", ")}. " +
+                            "Please ask the user which one.",
+                    )
+                }
+                ReplyResult.NotFound -> Unit
+            }
         }
 
-        // 2) Fallback: resolve contact -> wa.me deep link -> Accessibility taps Send
-        val rawNumber = resolveNumber(contact)
+        // 2) Fallback: resolve contact strictly -> wa.me deep link -> Accessibility taps Send
+        val resolved = resolveNumberStrict(contact)
+        if (resolved is NumberResolution.Ambiguous) {
+            return buildJsonObject {
+                put("status", "ambiguous")
+                put("message", "Multiple contacts match '$contact': ${resolved.names.joinToString(", ")}. Please ask which one.")
+            }
+        }
+        val rawNumber = (resolved as? NumberResolution.Found)?.number
             ?: return err("Could not find phone number for '$contact'")
         val digitsOnly = normalizeWhatsAppDigits(rawNumber)
         val url = "https://wa.me/$digitsOnly?text=${Uri.encode(message)}"
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val opened = runCatching {
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-        if (!opened) return err("WhatsApp is not installed")
+        val launchRes = appLauncher.launchSafely(intent, "Opened WhatsApp chat for $contact", "WhatsApp $contact")
+        val launchStatus = launchRes["status"]?.toString()?.trim('"')
+        if (launchStatus != "ok") return launchRes
 
         val a11y = PariAccessibilityService.instance
         return if (a11y != null) {
@@ -144,27 +179,43 @@ class CommAndCalendarTools @Inject constructor(
     }
 
     fun createCalendarEvent(title: String, startIsoOrText: String): JsonObject {
-        val startMs = parseStartTimeMs(startIsoOrText)
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return err("Event title is empty")
+        val startMs = parseStartTimeMsStrict(startIsoOrText)
+            ?: return err(
+                "Could not parse event start time '$startIsoOrText'. " +
+                    "Use ISO-8601 format like 2026-12-31T18:30:00+05:30 or 2026-12-31T18:30:00.",
+            )
         val intent = Intent(Intent.ACTION_INSERT).apply {
             data = CalendarContract.Events.CONTENT_URI
-            putExtra(CalendarContract.Events.TITLE, title.trim())
+            putExtra(CalendarContract.Events.TITLE, cleanTitle)
             putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
             putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMs + 60L * 60L * 1000L)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return runCatching {
-            context.startActivity(intent)
-            ok("Opened calendar event '$title'")
-        }.getOrElse { err("Calendar app unavailable") }
+        return appLauncher.launchSafely(intent, "Opened calendar event '$cleanTitle'", cleanTitle)
     }
 
-    fun resolveNumber(contactOrNumber: String): String? {
+    private sealed class NumberResolution {
+        data class Found(val number: String) : NumberResolution()
+        data class Ambiguous(val names: List<String>) : NumberResolution()
+        data object Missing : NumberResolution()
+    }
+
+    private fun resolveNumberStrict(contactOrNumber: String): NumberResolution {
         val clean = contactOrNumber.trim()
         val looksLikeNumber = clean.count { it.isDigit() } >= 6 &&
             clean.all { it.isDigit() || it in "+- ()" }
-        if (looksLikeNumber) return clean
-        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return null
-        return findContacts(clean).firstOrNull()?.phone
+        if (looksLikeNumber) return NumberResolution.Found(clean)
+        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return NumberResolution.Missing
+
+        val matches = findContacts(clean)
+        if (matches.isEmpty()) return NumberResolution.Missing
+        val exact = matches.firstOrNull { it.name.trim().equals(clean, ignoreCase = true) }
+        if (exact != null) return NumberResolution.Found(exact.phone)
+        val distinct = matches.distinctBy { it.name.trim().lowercase() }
+        return if (distinct.size == 1) NumberResolution.Found(distinct.first().phone)
+        else NumberResolution.Ambiguous(distinct.take(5).map { it.name })
     }
 
     @SuppressLint("Range")
@@ -185,7 +236,7 @@ class CommAndCalendarTools @Inject constructor(
             args,
             "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC",
         )?.use { cursor ->
-            while (cursor.moveToNext() && results.size < 8) {
+            while (cursor.moveToNext() && results.size < 12) {
                 val name = cursor.getString(0).orEmpty()
                 val phone = cursor.getString(1).orEmpty()
                 if (phone.isNotBlank()) results.add(ContactMatch(name, phone))
@@ -196,18 +247,28 @@ class CommAndCalendarTools @Inject constructor(
 
     private fun normalizeWhatsAppDigits(raw: String): String {
         val digits = raw.filter { it.isDigit() }
-        // Default 10-digit Indian mobile numbers to +91 for wa.me links
         return if (digits.length == 10) "91$digits" else digits
     }
 
-    private fun parseStartTimeMs(raw: String): Long {
+    private fun parseStartTimeMsStrict(raw: String): Long? {
         val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
         runCatching { return Instant.parse(trimmed).toEpochMilli() }
+        runCatching { return ZonedDateTime.parse(trimmed, DateTimeFormatter.ISO_ZONED_DATE_TIME).toInstant().toEpochMilli() }
+        runCatching { return OffsetDateTime.parse(trimmed, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant().toEpochMilli() }
         runCatching {
-            val ldt = LocalDateTime.parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
-            return ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            return LocalDateTime.parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         }
-        return System.currentTimeMillis() + 60L * 60L * 1000L
+        runCatching {
+            return LocalDateTime.parse(trimmed, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        }
+        runCatching {
+            return LocalDate.parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE)
+                .atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        }
+        return null
     }
 
     private fun hasPermission(permission: String): Boolean =

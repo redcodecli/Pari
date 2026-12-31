@@ -14,6 +14,7 @@ import javax.inject.Singleton
 @Singleton
 class YouTubeAndMediaTool @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val appLauncher: AppLauncher,
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -29,17 +30,10 @@ class YouTubeAndMediaTool @Inject constructor(
         val fallback = Intent(Intent.ACTION_VIEW, webUri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
-        val opened = runCatching {
-            if (appIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(appIntent)
-            } else {
-                context.startActivity(fallback)
-            }
-            true
-        }.getOrDefault(false)
-
-        if (!opened) return err("Could not open YouTube")
+        val target = if (appIntent.resolveActivity(context.packageManager) != null) appIntent else fallback
+        val launchRes = appLauncher.launchSafely(target, "Opened YouTube search for $q", "YouTube: $q")
+        val launchStatus = launchRes["status"]?.toString()?.trim('"')
+        if (launchStatus != "ok") return launchRes
 
         val a11y = PariAccessibilityService.instance
         return if (a11y != null) {

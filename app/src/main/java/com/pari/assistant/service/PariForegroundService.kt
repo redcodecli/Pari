@@ -18,8 +18,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
 /**
- * Keeps the Gemini Live microphone session alive when the user switches to WhatsApp, YouTube, etc.
- * Declares android:foregroundServiceType="microphone" for Android 14+.
+ * Keeps the Gemini Live microphone session alive when the user switches apps.
+ *
+ * Bug #5 fix: uses START_NOT_STICKY so Android 12+ never crashes restarting a background FGS mic service.
+ * Bug #8 fix: also stops ScreenCaptureService when the user taps Stop.
  */
 @AndroidEntryPoint
 class PariForegroundService : Service() {
@@ -37,6 +39,7 @@ class PariForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             liveSessionClient.stopSession()
+            ScreenCaptureService.stop(this)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -52,7 +55,7 @@ class PariForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun ensureChannel() {
@@ -70,7 +73,7 @@ class PariForegroundService : Service() {
 
     private fun buildNotification(): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val openPending = PendingIntent.getActivity(
             this,
@@ -106,12 +109,16 @@ class PariForegroundService : Service() {
         const val ACTION_STOP = "com.pari.assistant.action.STOP_VOICE"
 
         fun start(context: Context) {
-            val intent = Intent(context, PariForegroundService::class.java)
-            context.startForegroundService(intent)
+            runCatching {
+                val intent = Intent(context, PariForegroundService::class.java)
+                context.startForegroundService(intent)
+            }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, PariForegroundService::class.java))
+            runCatching {
+                context.stopService(Intent(context, PariForegroundService::class.java))
+            }
         }
     }
 }

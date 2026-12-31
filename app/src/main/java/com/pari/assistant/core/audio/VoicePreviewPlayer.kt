@@ -19,6 +19,7 @@ import com.pari.assistant.core.gemini.VoiceConfig
 import com.pari.assistant.core.security.ApiKeyStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,11 +30,17 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Plays a short ~2 second live voice sample via Gemini Live API when the user taps a voice chip in Settings.
+ *
+ * Bug #26 fix: handles binary WebSocket frames (onMessage(WebSocket, ByteString)).
+ * Bug #27 fix: guards stale socket callbacks, cancels timeout cleanly, and invokes onFinished exactly once
+ *              so SettingsViewModel waits for preview completion before reconnecting the live session.
  */
 @Singleton
 class VoicePreviewPlayer @Inject constructor(
@@ -43,13 +50,31 @@ class VoicePreviewPlayer @Inject constructor(
     private val audioTrackSink: AudioTrackSink,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
     private var previewSocket: WebSocket? = null
+    private var timeoutJob: Job? = null
+    private var activeFinishedCallback: (() -> Unit)? = null
 
     fun playSample(voiceName: String, onFinished: () -> Unit = {}) {
-        stop()
-        scope.launch {
-            val apiKey = apiKeyStore.getKey() ?: run {
+        stop(invokeCallback = true)
+        val doneFlag = AtomicBoolean(false)
+        val finishOnce: () -> Unit = {
+            if (doneFlag.compareAndSet(false, true)) {
+                timeoutJob?.cancel()
+                timeoutJob = null
+                activeFinishedCallback = null
+                previewSocket?.close(1000, "preview complete")
+                previewSocket = null
                 onFinished()
+            }
+        }
+        activeFinishedCallback = finishOnce
+
+        scope.launch {
+            val apiKey = apiKeyStore.getKey()
+            if (apiKey.isNullOrBlank()) {
+                finishOnce()
                 return@launch
             }
             audioTrackSink.start()
@@ -60,6 +85,7 @@ class VoicePreviewPlayer @Inject constructor(
 
             val socket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (webSocket !== previewSocket) return
                     val setup = ClientSetupFrame(
                         setup = SetupPayload(
                             model = PariConstants.LIVE_MODEL_RESOURCE,
@@ -80,51 +106,78 @@ class VoicePreviewPlayer @Inject constructor(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    val frame = runCatching { json.decodeFromString<ServerFrame>(text) }.getOrNull() ?: return
-                    if (frame.setupComplete != null) {
-                        val prompt = ClientContentFrame(
-                            clientContent = ClientContentPayload(
-                                turns = listOf(
-                                    ClientTurn(
-                                        role = "user",
-                                        parts = listOf(
-                                            ClientPart(text = "Say only: Namaste, main Pari hoon! Aaj kya help karoon?"),
-                                        ),
-                                    ),
-                                ),
-                                turnComplete = true,
-                            ),
-                        )
-                        webSocket.send(json.encodeToString(prompt))
-                    }
-                    frame.serverContent?.modelTurn?.parts?.forEach { part ->
-                        val b64 = part.inlineData?.data ?: return@forEach
-                        if (part.inlineData.mimeType.startsWith("audio/pcm")) {
-                            val pcm = Base64.decode(b64, Base64.DEFAULT)
-                            audioTrackSink.write(pcm)
-                        }
-                    }
-                    if (frame.serverContent?.turnComplete == true) {
-                        webSocket.close(1000, "preview complete")
-                        onFinished()
-                    }
+                    if (webSocket !== previewSocket) return
+                    handleMessage(webSocket, text, finishOnce)
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (webSocket !== previewSocket) return
+                    handleMessage(webSocket, bytes.utf8(), finishOnce)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    onFinished()
+                    if (webSocket !== previewSocket) return
+                    finishOnce()
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== previewSocket) return
+                    finishOnce()
                 }
             })
             previewSocket = socket
-            delay(3_200L)
-            if (previewSocket === socket) {
-                stop()
-                onFinished()
+
+            timeoutJob = scope.launch {
+                delay(4_500L)
+                if (previewSocket === socket) {
+                    finishOnce()
+                }
             }
         }
     }
 
-    fun stop() {
-        previewSocket?.close(1000, "stopped")
+    private fun handleMessage(webSocket: WebSocket, rawJson: String, finishOnce: () -> Unit) {
+        val frame = runCatching { json.decodeFromString<ServerFrame>(rawJson) }.getOrNull() ?: return
+        if (frame.setupComplete != null) {
+            val prompt = ClientContentFrame(
+                clientContent = ClientContentPayload(
+                    turns = listOf(
+                        ClientTurn(
+                            role = "user",
+                            parts = listOf(
+                                ClientPart(text = "Say only: Namaste, main Pari hoon! Aaj kya help karoon?"),
+                            ),
+                        ),
+                    ),
+                    turnComplete = true,
+                ),
+            )
+            webSocket.send(json.encodeToString(prompt))
+        }
+        frame.serverContent?.modelTurn?.parts?.forEach { part ->
+            val blob = part.inlineData ?: return@forEach
+            if (blob.mimeType.startsWith("audio/pcm")) {
+                val pcm = runCatching { Base64.decode(blob.data, Base64.DEFAULT) }.getOrNull()
+                if (pcm != null && pcm.isNotEmpty()) {
+                    audioTrackSink.write(pcm)
+                }
+            }
+        }
+        if (frame.serverContent?.turnComplete == true) {
+            finishOnce()
+        }
+    }
+
+    fun stop(invokeCallback: Boolean = false) {
+        timeoutJob?.cancel()
+        timeoutJob = null
+        val sock = previewSocket
         previewSocket = null
+        sock?.close(1000, "stopped")
+        val cb = activeFinishedCallback
+        activeFinishedCallback = null
+        if (invokeCallback) {
+            cb?.invoke()
+        }
     }
 }

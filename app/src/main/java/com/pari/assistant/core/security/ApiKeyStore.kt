@@ -2,6 +2,7 @@ package com.pari.assistant.core.security
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -11,7 +12,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -23,6 +27,9 @@ import javax.inject.Singleton
  * Hardware-backed Android Keystore (AES-256-GCM) wrapper for storing the user's Gemini API key.
  * Uses noBackupFilesDir so the encrypted blob never leaves the device via backup/cloud transfer.
  * The plaintext key is NEVER logged and NEVER persisted unencrypted.
+ *
+ * Bug #22 fix: only deletes the stored blob when the Keystore key is permanently invalidated
+ * or the blob is genuinely corrupt/tampered — never on transient I/O or lock-screen errors.
  */
 @Singleton
 class ApiKeyStore @Inject constructor(
@@ -63,9 +70,13 @@ class ApiKeyStore @Inject constructor(
             _hasKey.value = false
             return@withContext null
         }
-        return@withContext runCatching {
-            val parts = file.readText(Charsets.UTF_8).split(":")
-            if (parts.size != 2) return@runCatching null
+        return@withContext try {
+            val raw = file.readText(Charsets.UTF_8)
+            val parts = raw.split(":")
+            if (parts.size != 2) {
+                clearKey()
+                return@withContext null
+            }
             val iv = Base64.decode(parts[0], Base64.NO_WRAP)
             val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
             val secretKey = getOrCreateSecretKey()
@@ -79,10 +90,27 @@ class ApiKeyStore @Inject constructor(
             } else {
                 null
             }
-        }.onFailure {
-            // Keystore key invalidated (e.g., lock screen reset): clear corrupted blob cleanly
+        } catch (_: KeyPermanentlyInvalidatedException) {
             clearKey()
-        }.getOrNull()
+            null
+        } catch (_: UnrecoverableKeyException) {
+            clearKey()
+            null
+        } catch (_: AEADBadTagException) {
+            // Encrypted blob no longer matches keystore key (re-created after device reset)
+            clearKey()
+            null
+        } catch (_: InvalidKeyException) {
+            // Transient lock/auth state — preserve blob so user doesn't lose their key
+            null
+        } catch (_: IllegalArgumentException) {
+            // Malformed Base64 blob
+            clearKey()
+            null
+        } catch (_: Exception) {
+            // Transient I/O or keystore daemon error — keep encrypted file intact
+            null
+        }
     }
 
     suspend fun clearKey() = withContext(Dispatchers.IO) {

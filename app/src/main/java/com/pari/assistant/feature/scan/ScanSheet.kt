@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -66,7 +68,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pari.assistant.R
+import com.pari.assistant.core.gemini.SendFrameStatus
 import com.pari.assistant.service.ScreenCaptureService
 import com.pari.assistant.ui.theme.PariColors
 import kotlinx.coroutines.delay
@@ -81,14 +85,18 @@ enum class ScanMode {
 }
 
 /**
- * CameraX + MediaProjection Scan sheet (§3.3):
- *  - Mode chips on top: Photo | Screen | Live (1 fps stream)
- *  - Single shutter button + single close button
+ * CameraX + MediaProjection Scan sheet (§3.3).
+ *
+ * Fixes integrated:
+ *  - Bug #8: Visible Stop Capture button when ScreenCaptureService is active
+ *  - Bug #9: Calls cameraProvider.unbindAll() cleanly inside DisposableEffect onDispose
+ *  - Bug #14: Shows accurate SENT / QUEUED / FAILED feedback from LiveSessionClient
+ *  - Bug #20: Displays clear notice when OTP/password screen blocks screenshot capture
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScanSheet(
-    onFrameCaptured: (jpegBytes: ByteArray, isLiveFrame: Boolean) -> Unit,
+    onFrameCaptured: (jpegBytes: ByteArray, isLiveFrame: Boolean) -> SendFrameStatus,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -98,6 +106,10 @@ fun ScanSheet(
 
     var mode by remember { mutableStateOf(ScanMode.PHOTO) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var statusColor by remember { mutableStateOf(PariColors.Muted) }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    val screenCaptureActive by ScreenCaptureService.isActive.collectAsStateWithLifecycle()
+
     var hasCamera by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -105,7 +117,26 @@ fun ScanSheet(
         )
     }
 
-    val imageCapture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build() }
+    val imageCapture = remember {
+        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+    }
+
+    fun applySendStatus(status: SendFrameStatus) {
+        when (status) {
+            SendFrameStatus.SENT -> {
+                statusText = context.getString(R.string.scan_sent)
+                statusColor = PariColors.Success
+            }
+            SendFrameStatus.QUEUED -> {
+                statusText = context.getString(R.string.scan_queued)
+                statusColor = PariColors.Primary
+            }
+            SendFrameStatus.FAILED -> {
+                statusText = context.getString(R.string.scan_failed)
+                statusColor = PariColors.Danger
+            }
+        }
+    }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -118,11 +149,13 @@ fun ScanSheet(
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             ScreenCaptureService.startWithConsent(context, result.resultCode, data)
             scope.launch {
-                delay(400L)
+                delay(500L)
                 val jpeg = ScreenCaptureService.captureJpegFrame(context)
                 if (jpeg != null) {
-                    onFrameCaptured(jpeg, false)
-                    statusText = context.getString(R.string.scan_sent)
+                    applySendStatus(onFrameCaptured(jpeg, false))
+                } else {
+                    statusText = context.getString(R.string.scan_failed)
+                    statusColor = PariColors.Danger
                 }
             }
         }
@@ -140,14 +173,19 @@ fun ScanSheet(
         }
     }
 
-    DisposableEffect(Unit) {
+    // Bug #9 fix: always release CameraX binding when leaving ScanSheet or switching to Screen mode
+    DisposableEffect(mode) {
         onDispose {
-            // Keep screen projection available briefly only during active session; cleanup handled by service stop
+            runCatching { cameraProviderRef?.unbindAll() }
+            cameraProviderRef = null
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            runCatching { cameraProviderRef?.unbindAll() }
+            onDismiss()
+        },
         sheetState = sheetState,
         containerColor = PariColors.Surface,
         contentColor = PariColors.Text,
@@ -178,8 +216,11 @@ fun ScanSheet(
                         FilterChip(
                             selected = mode == m,
                             onClick = {
-                                mode = m
-                                statusText = null
+                                if (mode != m) {
+                                    runCatching { cameraProviderRef?.unbindAll() }
+                                    mode = m
+                                    statusText = null
+                                }
                             },
                             label = { Text(stringResource(labelRes)) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -189,7 +230,10 @@ fun ScanSheet(
                         )
                     }
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = {
+                    runCatching { cameraProviderRef?.unbindAll() }
+                    onDismiss()
+                }) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.cd_close),
@@ -229,6 +273,27 @@ fun ScanSheet(
                                 color = PariColors.Text,
                                 textAlign = TextAlign.Center,
                             )
+                            if (screenCaptureActive) {
+                                OutlinedButton(
+                                    onClick = {
+                                        ScreenCaptureService.stop(context)
+                                        statusText = null
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.StopCircle,
+                                        contentDescription = null,
+                                        tint = PariColors.Danger,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.scan_stop_capture),
+                                        color = PariColors.Danger,
+                                    )
+                                }
+                            }
                         }
                     }
                     ScanMode.PHOTO, ScanMode.LIVE -> {
@@ -259,6 +324,7 @@ fun ScanSheet(
                                         val future = ProcessCameraProvider.getInstance(ctx)
                                         future.addListener({
                                             val provider = future.get()
+                                            cameraProviderRef = provider
                                             val preview = Preview.Builder().build().also {
                                                 it.surfaceProvider = surfaceProvider
                                             }
@@ -290,7 +356,7 @@ fun ScanSheet(
                     ScanMode.LIVE -> stringResource(R.string.scan_hint_live)
                 },
                 style = MaterialTheme.typography.labelMedium,
-                color = if (statusText != null) PariColors.Success else PariColors.Muted,
+                color = if (statusText != null) statusColor else PariColors.Muted,
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -303,8 +369,10 @@ fun ScanSheet(
                             scope.launch {
                                 val jpeg = ScreenCaptureService.captureJpegFrame(context)
                                 if (jpeg != null) {
-                                    onFrameCaptured(jpeg, false)
-                                    statusText = context.getString(R.string.scan_sent)
+                                    applySendStatus(onFrameCaptured(jpeg, false))
+                                } else {
+                                    statusText = context.getString(R.string.scan_failed)
+                                    statusColor = PariColors.Danger
                                 }
                             }
                         } else {
@@ -313,8 +381,7 @@ fun ScanSheet(
                         }
                     } else if (hasCamera) {
                         captureInMemoryJpeg(context, imageCapture) { jpeg ->
-                            onFrameCaptured(jpeg, false)
-                            statusText = context.getString(R.string.scan_sent)
+                            applySendStatus(onFrameCaptured(jpeg, false))
                         }
                     } else {
                         cameraLauncher.launch(Manifest.permission.CAMERA)

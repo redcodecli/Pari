@@ -7,6 +7,7 @@ import com.pari.assistant.core.gemini.LiveSessionClient
 import com.pari.assistant.core.gemini.LiveSessionState
 import com.pari.assistant.core.gemini.MissingPermissionBanner
 import com.pari.assistant.core.gemini.PendingConfirmation
+import com.pari.assistant.core.gemini.SendFrameStatus
 import com.pari.assistant.core.permissions.PariPermissionId
 import com.pari.assistant.core.permissions.PermissionHelper
 import com.pari.assistant.core.security.ApiKeyStore
@@ -78,30 +79,32 @@ class HomeViewModel @Inject constructor(
             cur == LiveSessionState.SPEAKING
         if (active) {
             liveSessionClient.stopSession()
-            PariForegroundService.stop(context)
         } else {
             PariForegroundService.start(context)
-            liveSessionClient.startSession()
+            liveSessionClient.startSession(withMic = true)
         }
     }
 
     fun startPushToTalk() {
         pushToTalkHeld = true
         PariForegroundService.start(context)
-        liveSessionClient.startSession()
+        liveSessionClient.startSession(withMic = true)
     }
 
+    /**
+     * Bug #25 fix: releasing PTT pauses ONLY the mic and sends audioStreamEnd=true,
+     * keeping the WebSocket open so Pari can speak her answer!
+     */
     fun endPushToTalk() {
         if (pushToTalkHeld) {
             pushToTalkHeld = false
-            liveSessionClient.stopSession()
-            PariForegroundService.stop(context)
+            liveSessionClient.endPushToTalkStream()
         }
     }
 
     fun retryConnection() {
         PariForegroundService.start(context)
-        liveSessionClient.startSession()
+        liveSessionClient.startSession(withMic = true)
     }
 
     fun onAvatarTap() {
@@ -125,9 +128,11 @@ class HomeViewModel @Inject constructor(
         transcriptStore.clear()
     }
 
-    fun sendScanFrame(jpegBytes: ByteArray, prompt: String? = null, isLiveFrame: Boolean = false) {
-        liveSessionClient.sendImageFrame(jpegBytes, prompt, isLiveFrame)
-    }
+    fun sendScanFrame(
+        jpegBytes: ByteArray,
+        prompt: String? = null,
+        isLiveFrame: Boolean = false,
+    ): SendFrameStatus = liveSessionClient.sendImageFrame(jpegBytes, prompt, isLiveFrame)
 
     fun confirmAction() {
         liveSessionClient.confirmPendingTool()

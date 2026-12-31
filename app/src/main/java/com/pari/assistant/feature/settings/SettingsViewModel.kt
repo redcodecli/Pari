@@ -105,14 +105,18 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Bug #27 fix: play the 2s voice sample FIRST and reconnect the active live session
+     * only AFTER preview playback finishes so the two audio streams never overlap!
+     */
     fun selectVoice(voiceName: String) {
         viewModelScope.launch {
             settingsRepository.setVoice(voiceName)
             _previewingVoice.value = voiceName
             voicePreviewPlayer.playSample(voiceName) {
                 _previewingVoice.value = null
+                liveSessionClient.reconnectForVoiceChange()
             }
-            liveSessionClient.reconnectForVoiceChange()
         }
     }
 
